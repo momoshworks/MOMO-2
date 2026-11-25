@@ -1,0 +1,17 @@
+node_modules/
+dist/
+src-tauri/target/
+models/
+saved_chats/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.gguf
+*.exe
+*.pkg
+*.msi
+*.lnk
+.env
+.env.*
+*.log

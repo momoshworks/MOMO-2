@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.12);
+  border-radius: 4px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.animate-blink {
+  animation: blink 0.8s infinite;
+}
+
+/* WhatsApp 3-Dot Typing Bubble Animation */
+@keyframes waBounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-5px);
+    opacity: 1;
+  }
+}
+
+.wa-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: #8E8E93;
+  display: inline-block;
+  animation: waBounce 1.3s infinite ease-in-out both;
+}
+
+.wa-dot:nth-child(1) {
+  animation-delay: -0.32s;
+}
+.wa-dot:nth-child(2) {
+  animation-delay: -0.16s;
+}
+.wa-dot:nth-child(3) {
+  animation-delay: 0s;
+}
+
+/* Continuous News Ticker Marquee */
+@keyframes tickerMarquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-ticker {
+  display: flex;
+  width: max-content;
+  animation: tickerMarquee 380s linear infinite;
+}
+
+.animate-ticker:hover {
+  animation-play-state: paused;
+}
+
+/* Frosted Glass Layers */
+.glass-surface {
+  background: rgba(255, 255, 255, 0.60);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.dark .glass-surface {
+  background: rgba(18, 18, 22, 0.65);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-sidebar {
+  background: rgba(248, 248, 250, 0.65);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border-right: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.dark .glass-sidebar {
+  background: rgba(14, 14, 18, 0.70);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.glass-header {
+  background: rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.dark .glass-header {
+  background: rgba(14, 14, 18, 0.60);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.glass-input-box {
+  background: rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.dark .glass-input-box {
+  background: rgba(24, 24, 28, 0.70);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+/* Subtle soundwave equalizer animation (monochrome) */
+@keyframes eqBar {
+  0%, 100% { height: 4px; opacity: 0.35; }
+  50% { height: 16px; opacity: 0.9; }
+}
+
+.eq-bar-1 { animation: eqBar 1.2s ease-in-out infinite; }
+.eq-bar-2 { animation: eqBar 0.9s ease-in-out infinite 0.15s; }
+.eq-bar-3 { animation: eqBar 1.5s ease-in-out infinite 0.3s; }
+.eq-bar-4 { animation: eqBar 1.1s ease-in-out infinite 0.45s; }
+.eq-bar-5 { animation: eqBar 1.3s ease-in-out infinite 0.2s; }

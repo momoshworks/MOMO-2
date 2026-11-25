@@ -1,0 +1,34 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicepkg/tauri-schema/main/tauri-v2.schema.json",
+  "productName": "MOMO 1",
+  "version": "1.0.0",
+  "identifier": "com.momo1.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MOMO 1",
+        "width": 1140,
+        "height": 840,
+        "minWidth": 850,
+        "minHeight": 620,
+        "decorations": true,
+        "transparent": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all"
+  }
+}
