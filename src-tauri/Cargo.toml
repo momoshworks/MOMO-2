@@ -1,19 +1,58 @@
 [package]
-name = "momo1"
-version = "1.0.0"
-description = "MOMO 1 - Ultra-Minimalist Local AI Desktop Application"
+name = "momo2"
+version = "2.0.0"
+description = "MOMO 2 - Ultra-Minimalist Local AI Desktop & Engine (100% Pure Rust)"
 authors = ["Mohamed Shaaban"]
 edition = "2021"
+default-run = "momo2"
+
+[lib]
+name = "momo2_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "momo2"
+path = "src/main.rs"
+
+[[bin]]
+name = "momo2-server"
+path = "src/bin/server.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.5.5", features = [] }
 
 [dependencies]
+# Desktop shell
 tauri = { version = "2.12.5", features = [] }
+
+# Async runtime & zero-copy HTTP/SSE server
+tokio = { version = "1.38", features = ["full"] }
+hyper = { version = "1.12", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server"] }
+http = "1.5"
+http-body-util = "0.1"
+bytes = "1.12"
+futures-util = "0.3"
+mime_guess = "2"
+
+# Pooled HTTP client for keyless free cloud, Ollama, LM Studio & web search
+reqwest = { version = "0.12", features = ["json", "stream"] }
+
+# Serialization & zero-boilerplate error handling
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1.38", features = ["full"] }
-reqwest = { version = "0.12", features = ["json"] }
+thiserror = "1.0"
+anyhow = "1.0"
+
+# Embedded SQLite (WAL mode)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Parallelism, regex, filesystem & ZIP archiving
+rayon = "1.10"
+walkdir = "2"
+zip = "2"
+regex = "1"
+once_cell = "1.19"
 
 [profile.release]
 opt-level = 3

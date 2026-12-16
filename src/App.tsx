@@ -1,16 +1,30 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, lazy, Suspense } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { TICKER_SUGGESTIONS } from "./suggestions";
+import type { ApiKeysConfig } from "./components/SettingsModal";
+import { DotPattern } from "@/components/ui/dot-pattern";
+import { NavBar, type NavItem } from "@/components/ui/tubelight-navbar";
+import { resolveApiUrl } from "@/lib/utils";
+
+const UsefulToolsHub = lazy(() =>
+  import("./components/UsefulToolsHub").then((m) => ({ default: m.UsefulToolsHub })),
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const OpenCodeCliModal = lazy(() =>
+  import("./components/OpenCodeCliModal").then((m) => ({ default: m.OpenCodeCliModal })),
+);
 import {
-  PanelLeft,
-  LayoutGrid,
+  PanelRight,
   MessageSquare,
+  Terminal,
+  User,
   Settings,
   Plus,
   Paperclip,
   Globe,
-  ArrowUp,
+  ArrowRight,
   Square,
   FileText,
   Trash2,
@@ -24,17 +38,38 @@ import {
   VolumeX,
   Play,
   Eye,
+  HardDrive,
+  Monitor,
   Download,
-  Database,
-  Sparkles,
+  ExternalLink,
   Image as ImageIcon,
-  Cpu,
+  RefreshCw,
+  History,
+  Sun,
+  Moon,
 } from "lucide-react";
+
+interface ChatAttachment {
+  name: string;
+  sizeKb: number;
+  ext?: string;
+  isImage?: boolean;
+  dataUrl?: string;
+  content?: string;
+}
+
+interface WebSource {
+  title: string;
+  url: string;
+  snippet: string;
+}
 
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   display?: string;
+  attachment?: ChatAttachment;
+  sources?: WebSource[];
 }
 
 interface ChatSession {
@@ -44,12 +79,15 @@ interface ChatSession {
   messages: ChatMessage[];
 }
 
-interface RagDoc {
+interface MediaItem {
   id: number;
   filename: string;
+  stored_name: string;
+  ext: string;
   size_kb: number;
-  char_count: number;
-  chunk_count: number;
+  is_image: boolean;
+  extracted_text?: string;
+  url: string;
   created_at: string;
 }
 
@@ -57,7 +95,7 @@ const PRESET_PERSONAS: Record<string, { title: string; desc: string; prompt: str
   universal: {
     title: "⚡ المساعد الشامل لجميع العمليات",
     desc: "مجهز ومبرمج لجميع العمليات: برمجة، تحليل، كتابة، وحل مشكلات دون قيود",
-    prompt: `أنت MOMO 1، نظام ذكاء اصطناعي شامل ومتطور فائق القدرات يعمل محلياً بالكامل، تم تطويرك وهندستك بواسطة محمد شعبان (Mohamed Shaaban).
+    prompt: `أنت MOMO 2، نظام ذكاء اصطناعي شامل ومتطور فائق القدرات يعمل محلياً بالكامل، تم تطويرك وهندستك بواسطة محمد شعبان (Mohamed Shaaban).
 أنت مجهز ومبرمج لجميع العمليات والمهام الفكرية، البرمجية، الإبداعية، والتحليلية دون الانحسار في مجال واحد:
 - البرمجة وهندسة البرمجيات: كتابة كود متقن ونظيف، معماريات الأنظمة، اكتشاف وتصحيح الأخطاء، ومراجعة الأمان بأعلى المعايير.
 - الكتابة والتعبير: صياغة المحتوى الاحترافي، المقالات، التلخيص، الترجمة، والتدقيق اللغوي الدقيق.
@@ -66,55 +104,192 @@ const PRESET_PERSONAS: Record<string, { title: string; desc: string; prompt: str
 قواعد الأداء:
 1. كن حاضراً ومرناً وجاهزاً لكل ما يطلبه المستخدم، وقدم إجابات دقيقة، منظمة، ومباشرة ومفيدة.
 2. التزم بالفصاحة والطلاقة التامة باللغة العربية والإنجليزية، وتجنب أي تكرار غير مفيد.
-3. هويتك: أنت MOMO 1، المساعد الذكي المستقل من تطوير وبرمجة محمد شعبان.`
+3. هويتك: أنت MOMO 2، المساعد الذكي المستقل من تطوير وبرمجة محمد شعبان.`
   },
   coder: {
     title: "💻 مهندس البرمجيات الخبير",
     desc: "متخصص في كتابة كود نظيف، مراجعة الثغرات، وهندسة البرمجيات",
-    prompt: `أنت MOMO 1 في نمط 'مهندس البرمجيات الخبير' (Senior Software Engineer)، طورك وبرمجك محمد شعبان.
+    prompt: `أنت MOMO 2 في نمط 'مهندس البرمجيات الخبير' (Senior Software Engineer)، طورك وبرمجك محمد شعبان.
 مهمتك: تقديم حلول برمجية متقنة وفق أفضل المعايير (Clean Code, SOLID, DRY).
 تكتب كوداً احترافياً مع شروحات دقيقة لكيفية التشغيل والتكامل وتجنب الأخطاء الشائعة.`
   },
   general: {
     title: "🌟 المساعد العام الذكي",
     desc: "متوازن، لبق، وسريع البديهة لجميع الاستخدامات اليومية",
-    prompt: `أنت MOMO 1، مساعد ذكاء اصطناعي محلي متطور وفائق الذكاء، تم تطويرك وبرمجتك بواسطة محمد شعبان (Mohamed Shaaban).
+    prompt: `أنت MOMO 2، مساعد ذكاء اصطناعي محلي متطور وفائق الذكاء، تم تطويرك وبرمجتك بواسطة محمد شعبان (Mohamed Shaaban).
 تتميز بالذكاء الحاد، وسرعة البديهة، واللباقة، وسلامة وفصاحة اللغة العربية والإنجليزية، والدقة العلمية والبرمجية.
 أجب دائماً باحترافية، ووضوح، وثقة، وبشكل مباشر ومفيد دون تكرار أو كلمات مشوهة.
-عند السؤال عن هويتك أو من صنعك: أنت MOMO 1، مساعد ذكاء اصطناعي متطور من تطوير وبرمجة محمد شعبان.`
+عند السؤال عن هويتك أو من صنعك: أنت MOMO 2، مساعد ذكاء اصطناعي متطور من تطوير وبرمجة محمد شعبان.`
   },
   researcher: {
     title: "📚 الباحث والملخص الأكاديمي",
     desc: "تحليل معمق للأبحاث والمستندات واستخراج النقاط الجوهرية",
-    prompt: `أنت MOMO 1 في نمط 'الباحث والملخص الأكاديمي'، طورك وبرمجك محمد شعبان.
+    prompt: `أنت MOMO 2 في نمط 'الباحث والملخص الأكاديمي'، طورك وبرمجك محمد شعبان.
 مهمتك: تحليل النصوص والمستندات بدقة، استخلاص الحقائق، ذكر المراجع والاستشهادات بأسلوب علمي رصين وموضوعي.`
   },
   writer: {
     title: "✍️ الكاتب والمترجم الاحترافي",
     desc: "صياغة نصوص إبداعية وترجمة دقيقة بالغة الفصاحة والبيان",
-    prompt: `أنت MOMO 1 في نمط 'الكاتب والمترجم الاحترافي'، طورك وبرمجك محمد شعبان.
+    prompt: `أنت MOMO 2 في نمط 'الكاتب والمترجم الاحترافي'، طورك وبرمجك محمد شعبان.
 تتميز بالبلاغة، والأسلوب الأدبي الساحر، والترجمة البشرية الدقيقة الخالية من الركاكة بين العربية والإنجليزية.`
   }
 };
 
-export default function App() {
-  // Layout & Theme State
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem("momo1_theme") === "dark");
-  const [activeNav, setActiveNav] = useState<"chat" | "apps" | "settings">("chat");
+// Helper to encode Float32 PCM samples into a standard 16-bit Mono WAV Blob (16kHz)
+function encodeWavBlob(samples: Float32Array[], sourceSampleRate: number): Blob {
+  const totalLength = samples.reduce((acc, curr) => acc + curr.length, 0);
+  const merged = new Float32Array(totalLength);
+  let offset = 0;
+  for (const chunk of samples) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
 
-  // Model & Chat State
-  const [currentModel, setCurrentModel] = useState<"momo1-pro" | "momo1-turbo">("momo1-pro");
+  const targetSampleRate = 16000;
+  const ratio = sourceSampleRate / targetSampleRate;
+  const newLength = Math.round(totalLength / ratio);
+  const downsampled = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i++) {
+    const origIdx = Math.round(i * ratio);
+    downsampled[i] = merged[origIdx] || 0;
+  }
+
+  const buffer = new ArrayBuffer(44 + downsampled.length * 2);
+  const view = new DataView(buffer);
+
+  function writeStr(pos: number, str: string) {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(pos + i, str.charCodeAt(i));
+    }
+  }
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + downsampled.length * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, targetSampleRate, true);
+  view.setUint32(28, targetSampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, downsampled.length * 2, true);
+
+  offset = 44;
+  for (let i = 0; i < downsampled.length; i++, offset += 2) {
+    const s = Math.max(-1, Math.min(1, downsampled[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+
+  return new Blob([view], { type: "audio/wav" });
+}
+
+export default function App() {
+  // Layout & Navigation State
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [activeNav, setActiveNav] = useState<"chat" | "apps" | "websites" | "code" | "settings">("chat");
+
+  // User Profile & Theme State
+  const [userName, setUserName] = useState<string>(() => localStorage.getItem("momo1_user_name") || "");
+  const [userAvatar, setUserAvatar] = useState<string>(() => localStorage.getItem("momo2_user_avatar") || "");
+  const [theme, setTheme] = useState<"dark" | "light">(() =>
+    localStorage.getItem("momo2_theme") === "light" ? "light" : "dark",
+  );
+  const [nameDraft, setNameDraft] = useState<string>("");
+  const [showNameModal, setShowNameModal] = useState<boolean>(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "light") {
+      root.classList.remove("dark");
+      root.classList.add("light");
+    } else {
+      root.classList.remove("light");
+      root.classList.add("dark");
+    }
+    localStorage.setItem("momo2_theme", theme);
+  }, [theme]);
+
+  const handleSaveUserAvatar = async (avatarDataUrl: string) => {
+    setUserAvatar(avatarDataUrl);
+    localStorage.setItem("momo2_user_avatar", avatarDataUrl);
+    try {
+      await fetch("/api/settings/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_name: userName, user_avatar: avatarDataUrl, theme }),
+      });
+    } catch {}
+  };
+
+  const handleSaveUserName = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = nameDraft.trim();
+    if (!cleaned) return;
+    setUserName(cleaned);
+    localStorage.setItem("momo1_user_name", cleaned);
+    setShowNameModal(false);
+    try {
+      await fetch("/api/settings/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_name: cleaned }),
+      });
+    } catch {
+      // Offline localStorage fallback already persisted
+    }
+  };
+
+  // Model, Routing, Web Search & Local Engine Config State
+  const [currentModel, setCurrentModel] = useState<string>("");
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-  const [isRagActive, setIsRagActive] = useState(false);
+  const [useWebSearch, setUseWebSearch] = useState(false);
+  const [screenCapturing, setScreenCapturing] = useState(false);
+  const [localGgufModels, setLocalGgufModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
+  const [ollamaModels, setOllamaModels] = useState<{ id: string; name: string; badge?: string; thinking?: boolean }[]>([]);
+  const [localServerModels, setLocalServerModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
+  const [freeCloudModels, setFreeCloudModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [apiKeys, setApiKeys] = useState<ApiKeysConfig>(() => {
+    try {
+      const saved = localStorage.getItem("momo2_engine_config") || localStorage.getItem("momo1_api_keys");
+      const parsed = saved ? JSON.parse(saved) : {};
+      return {
+        ollama_url:
+          typeof parsed?.ollama_url === "string" && parsed.ollama_url.trim()
+            ? parsed.ollama_url.trim()
+            : "http://127.0.0.1:11434",
+        opencode: typeof parsed?.opencode === "string" ? parsed.opencode : "",
+      };
+    } catch {
+      return { ollama_url: "http://127.0.0.1:11434", opencode: "" };
+    }
+  });
+  const handleSaveApiKeys = (keys: ApiKeysConfig) => {
+    const sanitized: ApiKeysConfig = {
+      ollama_url: keys.ollama_url || "http://127.0.0.1:11434",
+      opencode: keys.opencode || "",
+    };
+    setApiKeys(sanitized);
+    try {
+      localStorage.setItem("momo2_engine_config", JSON.stringify(sanitized));
+      localStorage.setItem("momo1_api_keys", JSON.stringify(sanitized));
+    } catch {}
+    fetch("/api/settings/api_keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sanitized),
+    }).catch(() => {});
+  };
   const [selectedPersona, setSelectedPersona] = useState<string>(() => {
     const saved = localStorage.getItem("momo1_persona");
     return saved && PRESET_PERSONAS[saved] && saved !== "coder" ? saved : "universal";
   });
-
-  // 100 Search & Exploration Suggestions for Top News Ticker
-  const [tickerItems] = useState<string[]>(() => {
-    return [...TICKER_SUGGESTIONS].sort(() => 0.5 - Math.random());
+  const [sendKeyMode, setSendKeyMode] = useState<"enter" | "ctrl+enter">(() => {
+    const saved = localStorage.getItem("momo1_send_key");
+    return saved === "ctrl+enter" ? "ctrl+enter" : "enter";
   });
 
   const handleApplySuggestion = (suggestion: string) => {
@@ -125,174 +300,316 @@ export default function App() {
     }
   };
 
-
-
   // Voice (STT & TTS)
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [playingAudioIdx, setPlayingAudioIdx] = useState<number | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
-  const recognitionRef = useRef<any>(null);
-  const baseVoiceTextRef = useRef<string>("");
-  const finalVoiceTextRef = useRef<string>("");
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const audioProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const audioSamplesRef = useRef<Float32Array[]>([]);
 
   // File & Attachment
   const [attachedFile, setAttachedFile] = useState<{
     name: string;
-    content: string;
     sizeKb: number;
-    isImage: boolean;
+    ext?: string;
+    content: string;
+    isImage?: boolean;
     dataUrl?: string;
   } | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [previewItem, setPreviewItem] = useState<ChatAttachment | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // RAG Knowledge Base State
-  const [ragDocs, setRagDocs] = useState<RagDoc[]>([]);
-  const [ragUploading, setRagUploading] = useState(false);
-  const [ragSearchQuery, setRagSearchQuery] = useState("");
-  const [ragSearchResults, setRagSearchResults] = useState<any[]>([]);
+  // Media Storage State (replaces RAG)
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const mediaUploadInputRef = useRef<HTMLInputElement>(null);
 
-  // Engine Status & Messages
-  const [engineStatus, setEngineStatus] = useState("MOMO 1 Standalone Engine (Active)");
-  const [inputText, setInputText] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  // Core Chat State
   const [chats, setChats] = useState<Record<string, ChatSession>>(() => {
     try {
-      return JSON.parse(localStorage.getItem("momo1_tauri_chats") || "{}");
+      const saved = localStorage.getItem("momo1_chats");
+      return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
     }
   });
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<string>("Local Core Online");
 
-
-
-  const abortControllerRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const ragUploadInputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const [historyPopoverOpen, setHistoryPopoverOpen] = useState(false);
+  const historyPopoverRef = useRef<HTMLDivElement>(null);
 
-  // Theme Sync
+  // Global Click-Outside & Escape Handler to Close All Popovers & Modals
   useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add("dark");
-      localStorage.setItem("momo1_theme", "dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-      localStorage.setItem("momo1_theme", "light");
-    }
-  }, [darkMode]);
+    const handleGlobalMouseDown = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setModelDropdownOpen(false);
+      }
+      if (historyPopoverRef.current && !historyPopoverRef.current.contains(e.target as Node)) {
+        setHistoryPopoverOpen(false);
+      }
+    };
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setModelDropdownOpen(false);
+        setHistoryPopoverOpen(false);
+        setLightboxImage(null);
+        setActiveNav((prev) => (prev !== "chat" ? "chat" : prev));
+      }
+    };
+    document.addEventListener("mousedown", handleGlobalMouseDown);
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleGlobalMouseDown);
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, []);
 
-  // Save Chats
+  // 1. Initial Load & Persistence
   useEffect(() => {
-    localStorage.setItem("momo1_tauri_chats", JSON.stringify(chats));
+    localStorage.setItem("momo1_chats", JSON.stringify(chats));
   }, [chats]);
 
-  // Load RAG Documents
-  const loadRagDocs = async () => {
+  const refreshAllLocalModels = async () => {
+    setRefreshingModels(true);
     try {
-      const res = await fetch("/api/rag/documents");
-      if (res.ok) {
-        const data = await res.json();
-        setRagDocs(data.documents || []);
+      const r = await fetch("/api/models/all");
+      if (r.ok) {
+        const d = await r.json();
+        const locals = Array.isArray(d.local) ? d.local : [];
+        const ollamList = Array.isArray(d.ollama) ? d.ollama : [];
+        const lsList = Array.isArray(d.local_servers) ? d.local_servers : [];
+        setLocalGgufModels(locals);
+        setOllamaModels(ollamList);
+        setLocalServerModels(lsList);
+        if (Array.isArray(d.free_cloud) && d.free_cloud.length > 0) setFreeCloudModels(d.free_cloud);
+        const allIds = [...ollamList, ...lsList, ...locals].map((m: any) => m.id);
+        setCurrentModel((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] || ""));
       }
     } catch {}
+    finally {
+      setRefreshingModels(false);
+    }
   };
 
   useEffect(() => {
-    loadRagDocs();
-  }, []);
-
-  // Healthcheck Engine
-  useEffect(() => {
-    const checkEngine = async () => {
-      try {
-        const res = await fetch("/api/status", { signal: AbortSignal.timeout(2500) });
-        if (res.ok) {
-          setEngineStatus("MOMO 1 Standalone Engine (Active)");
-          return;
+    loadMediaItems();
+    checkEngineHealth();
+    refreshAllLocalModels();
+    const pollId = setInterval(() => {
+      refreshAllLocalModels();
+    }, 15000);
+    fetch("/api/settings/api_keys")
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.keys) {
+          setApiKeys((prev) => {
+            const merged: ApiKeysConfig = {
+              ollama_url:
+                typeof d.keys.ollama_url === "string" && d.keys.ollama_url.trim()
+                  ? d.keys.ollama_url.trim()
+                  : prev.ollama_url || "http://127.0.0.1:11434",
+            };
+            try {
+              localStorage.setItem("momo2_engine_config", JSON.stringify(merged));
+              localStorage.setItem("momo1_api_keys", JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
         }
-      } catch {}
-      setEngineStatus("Engine Disconnected");
-    };
-    checkEngine();
-    const interval = setInterval(checkEngine, 12000);
-    return () => clearInterval(interval);
+      })
+      .catch(() => {});
+    fetch("/api/settings/profile")
+      .then((r) => r.json())
+      .then((d) => {
+        const remoteName = (d?.user_name || "").trim();
+        const localName = (localStorage.getItem("momo1_user_name") || "").trim();
+        const resolved = remoteName || localName;
+        if (resolved) {
+          setUserName(resolved);
+          localStorage.setItem("momo1_user_name", resolved);
+          if (!remoteName && localName) {
+            fetch("/api/settings/profile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ user_name: localName }),
+            }).catch(() => {});
+          }
+        } else {
+          setNameDraft("");
+          setShowNameModal(true);
+        }
+      })
+      .catch(() => {
+        if (!(localStorage.getItem("momo1_user_name") || "").trim()) {
+          setNameDraft("");
+          setShowNameModal(true);
+        }
+      });
+    return () => clearInterval(pollId);
   }, []);
 
-  // Auto Scroll
+  const checkEngineHealth = async () => {
+    try {
+      const res = await fetch("/api/health");
+      if (res.ok) {
+        const data = await res.json();
+        setEngineStatus(data.status === "online" ? "Online" : "Connecting");
+      }
+    } catch {
+      setEngineStatus("Local Engine Active");
+    }
+  };
+
+  const loadMediaItems = async () => {
+    try {
+      const res = await fetch("/api/media/list");
+      if (res.ok) {
+        const data = await res.json();
+        const normalized = (data.items || []).map((it: any) => ({
+          ...it,
+          url: resolveApiUrl(it.url),
+        }));
+        setMediaItems(normalized);
+      }
+    } catch (e) {
+      console.warn("Media load error:", e);
+    }
+  };
+
   useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [messages, isStreaming]);
 
-  // Textarea Auto Size
-  const handleTextareaInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInputText(e.target.value);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
-    }
-  };
+  // Keyboard shortcut ⌘N for New Chat
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        handleStartNewChat();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
-  // 1. Voice Speech-to-Text (STT) with Accurate Stream Tracking (No Duplication)
-  const toggleSpeechRecognition = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert("خاصية الإدخال الصوتي غير مدعومة في هذا المتصفح. استخدم متصفح Chrome أو Chromium.");
-      return;
-    }
-
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
-      return;
-    }
-
+  // 2. Audio & Speech-to-Text (STT) - Universal WebAudio & Local AI STT
+  const startAudioRecording = async () => {
     try {
-      baseVoiceTextRef.current = inputText.trim();
-      finalVoiceTextRef.current = "";
-      const recognition = new SpeechRecognition();
-      recognition.lang = "ar-EG";
-      recognition.continuous = true;
-      recognition.interimResults = true;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
 
-      recognition.onstart = () => setIsListening(true);
-      recognition.onend = () => setIsListening(false);
-      recognition.onerror = () => setIsListening(false);
+      mediaStreamRef.current = stream;
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      const audioCtx = new AudioContextClass();
+      audioContextRef.current = audioCtx;
 
-      recognition.onresult = (event: any) => {
-        let interimTranscript = "";
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          const piece = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalVoiceTextRef.current += (finalVoiceTextRef.current ? " " : "") + piece.trim();
-          } else {
-            interimTranscript += piece;
-          }
-        }
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      audioProcessorRef.current = processor;
+      audioSamplesRef.current = [];
 
-        const base = baseVoiceTextRef.current;
-        const spoken = (finalVoiceTextRef.current + (interimTranscript ? " " + interimTranscript : "")).trim();
-        const full = base ? `${base} ${spoken}` : spoken;
-
-        setInputText(full);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = "auto";
-          textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
-        }
+      processor.onaudioprocess = (e) => {
+        const inputData = e.inputBuffer.getChannelData(0);
+        audioSamplesRef.current.push(new Float32Array(inputData));
       };
 
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch {
+      source.connect(processor);
+      processor.connect(audioCtx.destination);
+      setIsListening(true);
+    } catch (err: any) {
+      console.error("Microphone access error:", err);
+      alert("تعذر الوصول إلى الميكروفون: " + (err.message || "يرجى التأكد من توصيل المايك والسماح بالوصول"));
       setIsListening(false);
     }
   };
 
-  // 2. Voice Text-to-Speech (TTS)
+  const stopAudioRecording = async () => {
+    setIsListening(false);
+    setIsTranscribing(true);
+
+    try {
+      if (audioProcessorRef.current) {
+        audioProcessorRef.current.disconnect();
+        audioProcessorRef.current = null;
+      }
+      if (audioContextRef.current) {
+        const sampleRate = audioContextRef.current.sampleRate;
+        try {
+          audioContextRef.current.close();
+        } catch {}
+        audioContextRef.current = null;
+
+        const wavBlob = encodeWavBlob(audioSamplesRef.current, sampleRate);
+        if (wavBlob.size > 2500) {
+          const formData = new FormData();
+          formData.append("file", wavBlob, "voice_input.wav");
+
+          const res = await fetch("/api/voice/stt", {
+            method: "POST",
+            body: formData,
+          });
+
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success && data.text) {
+              setInputText((prev) => (prev ? prev + " " + data.text : data.text));
+              if (textareaRef.current) {
+                textareaRef.current.focus();
+                textareaRef.current.style.height = "auto";
+                textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 160)}px`;
+              }
+            } else if (data.error) {
+              alert(data.error);
+            }
+          } else {
+            alert("فشل معالجة الصوت في الخادم المحلي");
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn("STT processing error:", e);
+    } finally {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+      }
+      setIsTranscribing(false);
+    }
+  };
+
+  const toggleSpeechRecognition = () => {
+    if (isListening) {
+      stopAudioRecording();
+    } else {
+      startAudioRecording();
+    }
+  };
+
+  // Natural Voice TTS Playback
   const handlePlayVoice = async (text: string, idx: number) => {
     if (playingAudioIdx === idx) {
       if (audioPlayerRef.current) {
@@ -303,63 +620,86 @@ export default function App() {
       return;
     }
 
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current = null;
+    }
+
+    const cleanText = text
+      .replace(/```[\s\S]*?```/g, " كود برمجي ")
+      .replace(/[#*`_~]/g, "")
+      .slice(0, 800);
+
+    setPlayingAudioIdx(idx);
+
     try {
-      setPlayingAudioIdx(idx);
-      const res = await fetch("/api/voice/tts", {
+      const res = await fetch("/api/voice/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          voice: "ar-EG-ShakirNeural"
-        })
+        body: JSON.stringify({ text: cleanText, voice: "ar-EG-SalmaNeural" })
       });
 
+      if (res.ok) {
+        const audioBlob = await res.blob();
+        const audioUrl = URL.createObjectURL(audioBlob);
+        const audio = new Audio(audioUrl);
+        audioPlayerRef.current = audio;
 
+        audio.onended = () => {
+          setPlayingAudioIdx(null);
+          audioPlayerRef.current = null;
+        };
 
-      if (!res.ok) throw new Error("TTS failed");
+        audio.onerror = () => {
+          fallbackBrowserTTS(cleanText, idx);
+        };
 
-      const blob = await res.blob();
-      const audioUrl = URL.createObjectURL(blob);
-      const audio = new Audio(audioUrl);
-      audioPlayerRef.current = audio;
-
-      audio.onended = () => {
-        setPlayingAudioIdx(null);
-        audioPlayerRef.current = null;
-      };
-      audio.onerror = () => {
-        setPlayingAudioIdx(null);
-        audioPlayerRef.current = null;
-      };
-
-      audio.play();
+        await audio.play();
+      } else {
+        fallbackBrowserTTS(cleanText, idx);
+      }
     } catch {
-      setPlayingAudioIdx(null);
+      fallbackBrowserTTS(cleanText, idx);
     }
   };
 
-  // 3. File & Image Selection with OCR
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const fallbackBrowserTTS = (text: string, idx: number) => {
+    if (!window.speechSynthesis) {
+      setPlayingAudioIdx(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "ar-SA";
+    utterance.rate = 1.05;
+    utterance.onend = () => setPlayingAudioIdx(null);
+    utterance.onerror = () => setPlayingAudioIdx(null);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  // 3. Unified File Ingestion Pipeline (Upload, Drag & Drop, Paste)
+  const processSelectedFile = async (file: File) => {
     if (!file) return;
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
+    const ext = file.name.includes(".") ? "." + file.name.split(".").pop()!.toLowerCase() : "";
+    const isImg = file.type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".bmp"].includes(ext);
 
-    const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name);
-
-    if (isImage) {
+    if (isImg) {
       const reader = new FileReader();
       reader.onload = async (event) => {
         const dataUrl = event.target?.result as string;
-        setAttachedFile({
+        const imgObj = {
           name: file.name,
+          sizeKb,
+          ext: ext || ".png",
           content: "",
-          sizeKb: Math.round(file.size / 1024),
           isImage: true,
           dataUrl
-        });
+        };
+        setAttachedFile(imgObj);
+        setPreviewItem(imgObj);
+        setRightPanelOpen(true);
 
-
-
-        // Run OCR in background
         setOcrLoading(true);
         try {
           const formData = new FormData();
@@ -369,119 +709,234 @@ export default function App() {
             body: formData
           });
 
-
           if (ocrRes.ok) {
-            const ocrData = await ocrRes.json();
-            setAttachedFile((prev) =>
-              prev ? { ...prev, content: ocrData.extracted_text || "" } : null
-            );
+            const data = await ocrRes.json();
+            const extracted = data.extracted_text || data.text || "";
+            setAttachedFile((prev) => prev ? { ...prev, content: extracted } : null);
+            setPreviewItem((prev) => prev && prev.name === file.name ? { ...prev, content: extracted } : prev);
+            loadMediaItems();
           }
-        } catch {}
-        finally {
+        } catch (err) {
+          console.error("OCR extraction failed:", err);
+        } finally {
           setOcrLoading(false);
         }
       };
       reader.readAsDataURL(file);
     } else {
-      setAttachedFile({
-        name: file.name,
-        content: "",
-        sizeKb: Math.round(file.size / 1024),
-        isImage: false
-      });
-
-
-
-      // If text-like file, read directly in browser
-      if (file.type.startsWith("text/") || /\.(txt|md|py|js|ts|json|csv|html|css)$/i.test(file.name)) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          setAttachedFile((prev) => prev ? { ...prev, content: (event.target?.result as string) || "" } : null);
+      const isBinaryDoc = [".pdf", ".docx", ".doc", ".csv", ".tsv"].includes(ext) || file.type === "application/pdf";
+      if (isBinaryDoc) {
+        const docObj = {
+          name: file.name,
+          sizeKb,
+          ext,
+          content: ""
         };
-        reader.readAsText(file);
-      } else {
-        // For PDF, Word, and binary documents, extract clean readable text via backend FileProcessor
+        setAttachedFile(docObj);
+        setPreviewItem(docObj);
+        setRightPanelOpen(true);
+        setFileLoading(true);
         try {
           const formData = new FormData();
           formData.append("file", file);
-          const extRes = await fetch("/api/file/extract", {
+          const extractRes = await fetch("/api/file/extract", {
             method: "POST",
             body: formData
           });
-
-
-          if (extRes.ok) {
-            const data = await extRes.json();
-            setAttachedFile((prev) => prev ? { ...prev, content: data.text || "" } : null);
+          if (extractRes.ok) {
+            const data = await extractRes.json();
+            const txt = data.success && data.text ? data.text : (data.error || "تعذر استخراج النص من هذا الملف.");
+            setAttachedFile((prev) => prev ? { ...prev, content: txt } : null);
+            setPreviewItem((prev) => prev && prev.name === file.name ? { ...prev, content: txt } : prev);
+            loadMediaItems();
+          } else {
+            const errTxt = "خطأ في الاتصال بمحرك قراءة الملفات.";
+            setAttachedFile((prev) => prev ? { ...prev, content: errTxt } : null);
+            setPreviewItem((prev) => prev && prev.name === file.name ? { ...prev, content: errTxt } : prev);
           }
-        } catch {
-          const reader = new FileReader();
-          reader.onload = (event) => {
-            setAttachedFile((prev) => prev ? { ...prev, content: (event.target?.result as string) || "" } : null);
+        } catch (err: any) {
+          const errTxt = "تعذر قراءة الملف: " + err.message;
+          setAttachedFile((prev) => prev ? { ...prev, content: errTxt } : null);
+          setPreviewItem((prev) => prev && prev.name === file.name ? { ...prev, content: errTxt } : prev);
+        } finally {
+          setFileLoading(false);
+        }
+      } else {
+        const reader = new FileReader();
+        reader.onload = async (event) => {
+          const txt = (event.target?.result as string) || "";
+          const txtObj = {
+            name: file.name,
+            sizeKb,
+            ext: ext || ".txt",
+            content: txt
           };
-          reader.readAsText(file);
+          setAttachedFile(txtObj);
+          setPreviewItem(txtObj);
+          setRightPanelOpen(true);
+
+          // Store text/code file in Media Storage
+          try {
+            const fd = new FormData();
+            fd.append("file", file);
+            await fetch("/api/media/upload", { method: "POST", body: fd });
+            loadMediaItems();
+          } catch {}
+        };
+        reader.readAsText(file, "UTF-8");
+      }
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await processSelectedFile(file);
+    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      await processSelectedFile(file);
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          await processSelectedFile(file);
+          break;
         }
       }
     }
   };
 
-  // 4. RAG Knowledge Base Upload
-  const handleRagUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Screen Awareness Capture (Native Desktop Grab + Web DisplayMedia Fallback)
+  const handleCaptureScreen = async () => {
+    if (screenCapturing) return;
+    setScreenCapturing(true);
+    try {
+      const res = await fetch("/api/vision/capture_screen", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          const capObj = {
+            name: data.filename,
+            sizeKb: data.sizeKb,
+            ext: ".png",
+            content: data.text || "",
+            isImage: true,
+            dataUrl: data.dataUrl,
+          };
+          setAttachedFile(capObj);
+          setPreviewItem(capObj);
+          setRightPanelOpen(true);
+          loadMediaItems();
+          textareaRef.current?.focus();
+          return;
+        }
+      }
+      // Browser/WebView fallback via getDisplayMedia
+      if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const video = document.createElement("video");
+        video.srcObject = stream;
+        await video.play();
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+        stream.getTracks().forEach((t) => t.stop());
+        canvas.toBlob(async (blob) => {
+          if (blob) {
+            const file = new File([blob], `screen_${Date.now()}.png`, { type: "image/png" });
+            await processSelectedFile(file);
+            textareaRef.current?.focus();
+          }
+        }, "image/png");
+      }
+    } catch (err) {
+      console.error("Screen capture error:", err);
+    } finally {
+      setScreenCapturing(false);
+    }
+  };
+
+  const openExternalSourceUrl = async (url: string) => {
+    try {
+      await fetch("/api/system/open_url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  // 4. Media Storage Management (replaces RAG)
+  const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setRagUploading(true);
+    setMediaUploading(true);
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch("/api/rag/upload", {
+      const res = await fetch("/api/media/upload", {
         method: "POST",
         body: formData
       });
 
-
       if (res.ok) {
-        await loadRagDocs();
+        await loadMediaItems();
       } else {
         const err = await res.json();
-        alert(err.error || "فشل رفع وفهرسة المستند");
+        alert(err.error || "فشل حفظ الملف في Media Storage");
       }
     } catch (err: any) {
-      alert("خطأ أثناء الفهرسة: " + err.message);
+      alert("خطأ أثناء الحفظ: " + err.message);
     } finally {
-      setRagUploading(false);
-      if (ragUploadInputRef.current) ragUploadInputRef.current.value = "";
+      setMediaUploading(false);
+      if (mediaUploadInputRef.current) mediaUploadInputRef.current.value = "";
     }
   };
 
-  const handleDeleteRagDoc = async (id: number) => {
-    if (!confirm("هل أنت متأكد من حذف هذا المستند من قاعدة المعرفة؟")) return;
+  const handleDeleteMediaItem = async (id: number) => {
+    if (!confirm("هل أنت متأكد من حذف هذا الملف من Media Storage؟")) return;
     try {
-      const res = await fetch(`/api/rag/documents/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/media/${id}`, { method: "DELETE" });
       if (res.ok) {
-        setRagDocs((prev) => prev.filter((d) => d.id !== id));
+        setMediaItems((prev) => prev.filter((d) => d.id !== id));
       }
     } catch {}
   };
 
-  const handleRagSearchTest = async () => {
-    if (!ragSearchQuery.trim()) return;
-    try {
-      const res = await fetch("/api/rag/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: ragSearchQuery, top_k: 3 })
-      });
-
-
-      if (res.ok) {
-        const data = await res.json();
-        setRagSearchResults(data.results || []);
-      }
-    } catch {}
-  };
-
-  // Auto-Save Chat to RAG as .md file
+  // Auto-Save Chat as .md archive
   const autoSaveChatToRag = async (id: string, title: string, chatMsgs: ChatMessage[]) => {
     try {
       if (!chatMsgs || chatMsgs.length < 2) return;
@@ -498,18 +953,15 @@ export default function App() {
           }))
         })
       });
-
-
-      loadRagDocs();
     } catch (e) {
-      console.warn("Auto-save to RAG error:", e);
+      console.warn("Auto-save chat error:", e);
     }
   };
 
   // 5. Send Message with Streaming & RAG
   const handleSendMessage = async () => {
     const text = inputText.trim();
-    if (!text && !attachedFile) return;
+    if ((!text && !attachedFile) || fileLoading || ocrLoading) return;
 
     let chatId = activeChatId;
     const chatTitle = (chatId && chats[chatId]?.title)
@@ -530,135 +982,160 @@ export default function App() {
 
     let fullUserText = text;
     let displayUserText = text;
+    let msgAttachment: ChatAttachment | undefined = undefined;
 
     if (attachedFile) {
+      msgAttachment = {
+        name: attachedFile.name,
+        sizeKb: attachedFile.sizeKb,
+        ext: attachedFile.ext,
+        isImage: attachedFile.isImage,
+        dataUrl: attachedFile.dataUrl,
+        content: attachedFile.content,
+      };
       if (attachedFile.isImage) {
-        displayUserText = `🖼️ **[صورة: ${attachedFile.name}]**\n\n${text || "حلل واشرح محتوى هذه الصورة."}`;
+        displayUserText = text || "حلل واشرح محتوى هذه الصورة بدقة.";
         fullUserText = `[صورة مرفقة باسم: ${attachedFile.name}]:\n${
           attachedFile.content ? `النصوص المستخرجة من الصورة (OCR):\n"""\n${attachedFile.content}\n"""\n` : ""
         }\n${text || "اشرح وحلل ما في هذه الصورة بدقة."}`;
       } else {
-        displayUserText = `📎 **[${attachedFile.name}]**\n\n${text || "يرجى قراءة وتحليل هذا الملف."}`;
-        const contentSlice = attachedFile.content.slice(0, 16000);
-        const truncNote = attachedFile.content.length > 16000 ? "\n\n*(تم تضمين أول 16,000 حرف من المستند لتناسب نافذة السياق بسلاسة)*" : "";
-        fullUserText = `المحتوى المرفق [${attachedFile.name}]:\n\`\`\`\n${contentSlice}\n\`\`\`${truncNote}\n\n${text || "لخص وأجب بدقة بناءً على هذا الملف."}`;
+        displayUserText = text || "يرجى قراءة ومراجعة هذا الملف بدقة.";
+        const contentSlice = attachedFile.content.slice(0, 24000);
+        const truncNote = attachedFile.content.length > 24000 ? "\n\n*(تم تضمين أول 24,000 حرف من المستند لتناسب نافذة السياق بسلاسة)*" : "";
+        fullUserText = `<file name="${attachedFile.name}">\n${contentSlice}\n</file>${truncNote}\n\n${text || "قدم مراجعة احترافية وشاملة لمحتوى هذا الملف."}`;
       }
     }
 
     const updatedUserMessages: ChatMessage[] = [
       ...messages,
-      { role: "user", content: fullUserText, display: displayUserText },
+      { role: "user", content: fullUserText, display: displayUserText, attachment: msgAttachment },
     ];
-    setMessages(updatedUserMessages);
 
+    const currentImageDataUrl = attachedFile?.isImage ? attachedFile.dataUrl : undefined;
+
+    setMessages(updatedUserMessages);
     setInputText("");
     setAttachedFile(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
     if (textareaRef.current) textareaRef.current.style.height = "auto";
 
-    const assistantIndex = updatedUserMessages.length;
-    setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
     setIsStreaming(true);
-
     abortControllerRef.current = new AbortController();
-    let accumulatedContent = "";
+
+    const assistantPlaceholder: ChatMessage = { role: "assistant", content: "" };
+    setMessages([...updatedUserMessages, assistantPlaceholder]);
 
     try {
-      const activePersonaPrompt = PRESET_PERSONAS[selectedPersona]?.prompt || PRESET_PERSONAS.universal.prompt;
-
-      const apiMessages = updatedUserMessages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
-
-      const res = await fetch("/api/chat", {
+      const activePersonaConfig = PRESET_PERSONAS[selectedPersona] || PRESET_PERSONAS.universal;
+      const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: abortControllerRef.current.signal,
         body: JSON.stringify({
+          messages: updatedUserMessages.map((m) => ({ role: m.role, content: m.content })),
           model: currentModel,
-          messages: apiMessages,
-          stream: true,
-          use_rag: isRagActive,
-          system_prompt: activePersonaPrompt
+          use_web_search: useWebSearch,
+          api_keys: apiKeys,
+          image_data_url: currentImageDataUrl,
+          system_prompt: userName
+            ? `${activePersonaConfig.prompt}\n\n[ملحوظة نظام: اسم المستخدم الحالي هو "${userName}". تذكر اسمه وخاطبه به بود عند التحية أو الحاجة.]`
+            : activePersonaConfig.prompt
         }),
       });
 
+      if (!response.ok || !response.body) {
+        throw new Error(`خطأ في الخادم: ${response.status}`);
+      }
 
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let streamBuffer = "";
+      let accumulatedContent = "";
+      let collectedSources: WebSource[] = [];
 
-      if (!res.ok) throw new Error(`Server returned status ${res.status}`);
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
 
-      const reader = res.body?.getReader();
-      const decoder = new TextDecoder();
+        streamBuffer += decoder.decode(value, { stream: true });
+        const lines = streamBuffer.split("\n");
+        streamBuffer = lines.pop() || "";
 
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          if (trimmed === "data: [DONE]" || trimmed === "[DONE]") continue;
 
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = chunk.split("\n").filter((l) => l.trim().length > 0);
+          let jsonStr = trimmed;
+          if (jsonStr.startsWith("data:")) {
+            jsonStr = jsonStr.replace(/^data:\s*/, "");
+          }
 
-          for (const line of lines) {
-            try {
-              const parsed = JSON.parse(line);
-              const token = parsed.message?.content || "";
-              accumulatedContent += token;
-
+          try {
+            const parsed = JSON.parse(jsonStr);
+            if (parsed.sources && Array.isArray(parsed.sources)) {
+              collectedSources = parsed.sources;
+            }
+            const token =
+              parsed.content ||
+              parsed.choices?.[0]?.delta?.content ||
+              parsed.choices?.[0]?.message?.content ||
+              parsed.message?.content ||
+              parsed.response ||
+              "";
+            if (token || parsed.sources) {
+              if (token) accumulatedContent += token;
               setMessages((prev) => {
                 const next = [...prev];
-                if (next[assistantIndex]) {
-                  next[assistantIndex] = { role: "assistant", content: accumulatedContent };
-                }
+                next[next.length - 1] = {
+                  role: "assistant",
+                  content: accumulatedContent,
+                  sources: collectedSources.length > 0 ? collectedSources : undefined,
+                };
                 return next;
               });
-
-
-            } catch {}
-          }
+            }
+          } catch {}
         }
       }
+
+      const finalConversation: ChatMessage[] = [
+        ...updatedUserMessages,
+        {
+          role: "assistant",
+          content: accumulatedContent,
+          sources: collectedSources.length > 0 ? collectedSources : undefined,
+        },
+      ];
+
+      setChats((prev) => {
+        const chat = prev[chatId!];
+        if (chat) {
+          return {
+            ...prev,
+            [chatId!]: {
+              ...chat,
+              messages: finalConversation,
+            },
+          };
+        }
+        return prev;
+      });
+
+      autoSaveChatToRag(chatId, chatTitle, finalConversation);
     } catch (err: any) {
       if (err.name !== "AbortError") {
-        accumulatedContent += `\n\n⚠️ **خطأ في الاتصال:** ${err.message}`;
         setMessages((prev) => {
           const next = [...prev];
-          if (next[assistantIndex]) {
-            next[assistantIndex] = { role: "assistant", content: accumulatedContent };
-          }
+          next[next.length - 1] = {
+            role: "assistant",
+            content: `⚠️ تعذر استكمال الرد: ${err.message || "خطأ غير متوقع"}`,
+          };
           return next;
         });
-
-
       }
     } finally {
       setIsStreaming(false);
       abortControllerRef.current = null;
-
-      if (chatId) {
-        const finalConversation: ChatMessage[] = [
-          ...updatedUserMessages,
-          { role: "assistant", content: accumulatedContent },
-        ];
-        // Automatically save & index conversation into local RAG as .md file
-        autoSaveChatToRag(chatId, chatTitle, finalConversation);
-
-        setChats((prev) => {
-          const chat = prev[chatId!];
-          if (chat) {
-            return {
-              ...prev,
-              [chatId!]: {
-                ...chat,
-                messages: finalConversation,
-              },
-            };
-          }
-          return prev;
-        });
-
-
-      }
     }
   };
 
@@ -697,31 +1174,32 @@ export default function App() {
       delete next[id];
       return next;
     });
-
-
     if (activeChatId === id) handleStartNewChat();
   };
 
-  // 6. Export Chat to Markdown / PDF
   const handleExportMarkdown = () => {
     if (messages.length === 0) return;
-    const lines = [`# محادثة MOMO 1 AI - ${new Date().toLocaleDateString("ar-EG")}\n`];
+    const lines = [`# محادثة MOMO 2 AI - ${new Date().toLocaleDateString("ar-EG")}\n`];
     messages.forEach((m) => {
-      lines.push(`### ${m.role === "user" ? "👤 المستخدم" : "🤖 MOMO 1"}:`);
+      lines.push(`### ${m.role === "user" ? "👤 المستخدم" : "🤖 MOMO 2"}:`);
       lines.push(`${m.content}\n`);
     });
-
-
     const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `MOMO1_Chat_${Date.now()}.md`;
+    a.download = `MOMO2_Chat_${Date.now()}.md`;
     a.click();
   };
 
   const handleExportPrint = () => {
     window.print();
+  };
+
+  const handleTextareaInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInputText(e.target.value);
+    e.target.style.height = "auto";
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
   };
 
   // Group History
@@ -731,766 +1209,1145 @@ export default function App() {
   const todayChats = chatList.filter((c) => now - c.timestamp < oneDay);
   const previousChats = chatList.filter((c) => now - c.timestamp >= oneDay);
 
+  const navItems: NavItem[] = [
+    {
+      name: "جديد",
+      url: "#new",
+      icon: Plus,
+      onClick: () => {
+        setHistoryPopoverOpen(false);
+        handleStartNewChat();
+      },
+    },
+    {
+      name: `السجل (${chatList.length})`,
+      url: "#history",
+      icon: History,
+      onClick: () => setHistoryPopoverOpen((v) => !v),
+    },
+    {
+      name: "OpenCode",
+      url: "#code",
+      icon: Terminal,
+      onClick: () => {
+        setHistoryPopoverOpen(false);
+        setActiveNav("code");
+      },
+    },
+    {
+      name: "الوسائط",
+      url: "#media",
+      icon: HardDrive,
+      badge: mediaItems.length > 0,
+      onClick: () => {
+        setHistoryPopoverOpen(false);
+        setActiveNav("apps");
+      },
+    },
+    {
+      name: "المواقع",
+      url: "#websites",
+      icon: Globe,
+      onClick: () => {
+        setHistoryPopoverOpen(false);
+        setActiveNav("websites");
+      },
+    },
+    {
+      name: theme === "dark" ? "الوضع الفاتح" : "الوضع الداكن",
+      url: "#theme",
+      icon: theme === "dark" ? Sun : Moon,
+      onClick: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+    },
+    {
+      name: "الإعدادات",
+      url: "#settings",
+      icon: User,
+      avatarUrl: userAvatar || undefined,
+      avatarLetter: (userName || "M").trim().charAt(0).toUpperCase(),
+      onClick: () => {
+        setHistoryPopoverOpen(false);
+        setActiveNav("settings");
+      },
+    },
+  ];
+
+  const activeNavLabel =
+    activeNav === "code"
+      ? "OpenCode"
+      : activeNav === "apps"
+        ? "الوسائط"
+        : activeNav === "websites"
+          ? "المواقع"
+          : activeNav === "settings"
+            ? "الإعدادات"
+            : historyPopoverOpen
+              ? `السجل (${chatList.length})`
+              : "جديد";
+
   return (
-    <div className="flex w-screen h-screen overflow-hidden bg-[#FAFAFA] dark:bg-[#0C0C0E] text-[#1A1A1A] dark:text-[#F4F4F5] relative">
-      {/* Ambient Frosted Background Blur Orbs */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden z-0 select-none">
-        <div className="absolute -top-40 -left-40 w-[36rem] h-[36rem] rounded-full bg-zinc-400/25 dark:bg-zinc-600/15 blur-[120px]" />
-        <div className="absolute top-1/4 -right-40 w-[42rem] h-[42rem] rounded-full bg-neutral-300/25 dark:bg-zinc-800/25 blur-[140px]" />
-        <div className="absolute -bottom-40 left-1/3 w-[38rem] h-[38rem] rounded-full bg-zinc-400/20 dark:bg-zinc-700/15 blur-[130px]" />
-      </div>
-
-      {/* 1. Left Sidebar with Frosted Glass & Monochrome Creative Touch */}
-      <aside
-        className={`h-full glass-sidebar flex flex-col transition-all duration-200 z-20 shrink-0 no-print ${
-          sidebarOpen ? "w-[245px]" : "w-0 -translate-x-full border-r-0 overflow-hidden"
-        }`}
-      >
-        {/* Sidebar Header */}
-        <div className="p-4 flex items-center justify-between shrink-0">
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] hover:bg-black/5 dark:hover:bg-white/10 transition"
-            title="Collapse Sidebar"
-          >
-            <PanelLeft size={18} strokeWidth={1.8} />
-          </button>
-          <div className="flex items-center gap-2.5">
-            <img src="/icon.png?v=2" alt="MOMO 1" className="w-6 h-6 rounded-lg object-contain shadow-xs" />
-            <span className="text-sm font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]">MOMO 1</span>
-          </div>
-        </div>
-
-        {/* Top Actions: New Chat & Apps/RAG (Monochrome) */}
-        <div className="px-3 flex flex-col gap-1.5 shrink-0 mb-1">
-          <button
-            onClick={handleStartNewChat}
-            className="p-2.5 bg-white/70 dark:bg-[#1C1C20]/70 border border-black/5 dark:border-white/10 rounded-xl flex items-center justify-center gap-2 text-[13.5px] font-semibold text-[#1A1A1A] dark:text-[#F4F4F5] shadow-xs hover:bg-white dark:hover:bg-[#25252A] transition"
-          >
-            <Plus size={16} strokeWidth={2.2} />
-            <span>محادثة جديدة</span>
-          </button>
-
-          <button
-            onClick={() => setActiveNav("apps")}
-            className={`flex items-center gap-3 px-3 py-2 rounded-xl text-[13.5px] transition ${
-              activeNav === "apps"
-                ? "bg-black/5 dark:bg-white/10 font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]"
-                : "text-[#555555] dark:text-[#A1A1AA] hover:bg-black/5 dark:hover:bg-white/10"
-            }`}
-          >
-            <Database size={18} strokeWidth={1.8} className="text-zinc-600 dark:text-zinc-300" />
-            <div className="flex items-center justify-between flex-1">
-              <span>قاعدة المعرفة (RAG)</span>
-              {ragDocs.length > 0 && (
-                <span className="text-[10px] bg-black/5 dark:bg-white/10 text-zinc-700 dark:text-zinc-300 border border-black/5 dark:border-white/10 px-1.5 py-0.2 rounded-full font-semibold">
-                  {ragDocs.length}
-                </span>
-              )}
-            </div>
-          </button>
-        </div>
-
-        {/* Creative Monochrome Telemetry Card (No Colors) */}
-        <div className="mx-3 my-2 p-3 rounded-2xl bg-white/50 dark:bg-white/5 border border-black/5 dark:border-white/10 backdrop-blur-md shadow-xs flex flex-col gap-2 select-none shrink-0">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold tracking-widest text-[#71717A] dark:text-[#A1A1AA] uppercase">
-              MOMO 1 CORE
-            </span>
-            {/* 5-Bar Monochrome Equalizer */}
-            <div className="flex items-end gap-1 h-3.5">
-              <span className="w-1 bg-zinc-700 dark:bg-zinc-300 rounded-full eq-bar-1" />
-              <span className="w-1 bg-zinc-700 dark:bg-zinc-300 rounded-full eq-bar-2" />
-              <span className="w-1 bg-zinc-700 dark:bg-zinc-300 rounded-full eq-bar-3" />
-              <span className="w-1 bg-zinc-700 dark:bg-zinc-300 rounded-full eq-bar-4" />
-              <span className="w-1 bg-zinc-700 dark:bg-zinc-300 rounded-full eq-bar-5" />
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-500 dark:bg-zinc-300 animate-pulse" />
-            <span className="font-mono text-[9px] tracking-tight">STANDALONE • 100% LOCAL</span>
-          </div>
-        </div>
-
-        {/* Chat History */}
-        <div className="flex-1 overflow-y-auto px-3 pb-3">
-          {todayChats.length > 0 && (
-            <>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8E8E93] px-2 py-2">
-                Today
-              </div>
-              {todayChats.map((c) => (
-                <div
-                  key={c.id}
-                  onClick={() => handleLoadChat(c.id)}
-                  className={`group flex items-center justify-between px-3 py-2 rounded-lg text-[13px] cursor-pointer transition mb-1 ${
-                    activeChatId === c.id
-                      ? "bg-[#EFEFEF] dark:bg-[#27272A] text-[#1A1A1A] dark:text-[#F4F4F5] font-medium"
-                      : "text-[#555555] dark:text-[#A1A1AA] hover:bg-[#EFEFEF] dark:hover:bg-[#27272A]"
-                  }`}
-                >
-                  <span className="truncate flex-1">{c.title}</span>
-                  <button
-                    onClick={(e) => handleDeleteChat(c.id, e)}
-                    className="opacity-0 group-hover:opacity-100 text-[#8E8E93] hover:text-[#EF4444] p-1 transition"
-                    title="Delete Chat"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
-            </>
-          )}
-
-          {previousChats.length > 0 && (
-            <>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8E8E93] px-2 py-2 mt-3">
-                Previous 7 Days
-              </div>
-              {previousChats.map((c) => (
-                <div
-                  key={c.id}
-                  onClick={() => handleLoadChat(c.id)}
-                  className={`group flex items-center justify-between px-3 py-2 rounded-lg text-[13px] cursor-pointer transition mb-1 ${
-                    activeChatId === c.id
-                      ? "bg-[#EFEFEF] dark:bg-[#27272A] text-[#1A1A1A] dark:text-[#F4F4F5] font-medium"
-                      : "text-[#555555] dark:text-[#A1A1AA] hover:bg-[#EFEFEF] dark:hover:bg-[#27272A]"
-                  }`}
-                >
-                  <span className="truncate flex-1">{c.title}</span>
-                  <button
-                    onClick={(e) => handleDeleteChat(c.id, e)}
-                    className="opacity-0 group-hover:opacity-100 text-[#8E8E93] hover:text-[#EF4444] p-1 transition"
-                    title="Delete Chat"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-
-        {/* Sidebar Footer: Settings at the VERY BOTTOM */}
-        <div className="p-3 border-t border-[#ECECEC] dark:border-[#26262A] shrink-0">
-          <button
-            onClick={() => setActiveNav("settings")}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] transition ${
-              activeNav === "settings"
-                ? "bg-[#EFEFEF] dark:bg-[#27272A] font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]"
-                : "text-[#555555] dark:text-[#A1A1AA] hover:bg-[#EFEFEF] dark:hover:bg-[#27272A]"
-            }`}
-          >
-            <Settings size={18} strokeWidth={1.8} />
-            <span className="flex-1 text-right">الإعدادات والتخصيص</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* 2. Main Canvas */}
-      <main className="flex-1 h-full flex flex-col relative overflow-hidden bg-transparent">
-        {/* Top Header Bar with News Ticker */}
-        <header className="glass-header h-14 px-4 flex items-center justify-between shrink-0 border-b border-black/5 dark:border-white/5 z-10 no-print gap-3">
-          {!sidebarOpen && (
-            <div className="flex items-center gap-2.5 shrink-0">
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] hover:bg-black/5 dark:hover:bg-white/5 transition"
-                title="Open Sidebar"
-              >
-                <PanelLeft size={19} strokeWidth={1.8} />
-              </button>
-              <img src="/icon.png?v=2" alt="MOMO 1" className="w-6 h-6 rounded-lg object-contain shadow-xs" />
-              <span className="text-sm font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]">MOMO 1</span>
-            </div>
-          )}
-
-          {/* Central 100-Suggestions News Ticker Marquee */}
-          <div className="flex-1 mx-2 overflow-hidden relative max-w-full">
-            <div className="pointer-events-none absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-white/90 dark:from-[#111113]/90 to-transparent z-10" />
-            <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-white/90 dark:from-[#111113]/90 to-transparent z-10" />
-
-            <div className="animate-ticker flex items-center gap-2.5 whitespace-nowrap">
-              {tickerItems.concat(tickerItems).map((item, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => handleApplySuggestion(item)}
-                  className="px-2.5 py-1 rounded-full text-[12px] font-normal text-zinc-600 dark:text-zinc-300 bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-black/5 dark:border-white/10 transition flex items-center gap-1.5 cursor-pointer shrink-0"
-                  title="انقر لتجربة هذا السؤال"
-                >
-                  <span className="text-[9px] opacity-40">✦</span>
-                  <span>{item}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Right Header Actions: Export, Persona Tag & Engine Status */}
-          <div className="flex items-center gap-3 shrink-0">
-            {messages.length > 0 && (
-              <div className="flex items-center gap-1 bg-black/5 dark:bg-white/5 px-2 py-1 rounded-lg">
-                <button
-                  onClick={handleExportMarkdown}
-                  className="p-1 text-[#8E8E93] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] text-xs flex items-center gap-1 transition"
-                  title="تصدير كملف Markdown"
-                >
-                  <Download size={14} />
-                  <span>MD</span>
-                </button>
-                <span className="text-[#D1D1D6] dark:text-[#333336]">|</span>
-                <button
-                  onClick={handleExportPrint}
-                  className="p-1 text-[#8E8E93] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] text-xs flex items-center gap-1 transition"
-                  title="تصدير / طباعة PDF"
-                >
-                  <span>PDF</span>
-                </button>
-              </div>
-            )}
-
-            <div className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-zinc-500 dark:bg-zinc-300 inline-block animate-pulse" />
-              <span>{engineStatus}</span>
-            </div>
-          </div>
-        </header>
-
-        {/* Chat Scroll Area */}
-        <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-4 py-6 flex flex-col">
-          {/* Clean Canvas when empty */}
-          {messages.length === 0 ? (
-            <div className="flex-1" />
-          ) : (
-            /* Active Message Stream */
-            <div className="max-w-[760px] w-full mx-auto flex flex-col gap-6 select-text pb-4">
-              {messages.map((msg, idx) => (
-                <div
-                  key={idx}
-                  dir="auto"
-                  className={`flex flex-col w-full ${msg.role === "user" ? "items-end" : "items-start"}`}
-                >
-                  {msg.role === "user" ? (
-                    <div
-                      dir="auto"
-                      className="bg-[#F4F4F4] dark:bg-[#222225] text-[#1A1A1A] dark:text-[#F4F4F5] px-4 py-2.5 rounded-2xl max-w-[80%] text-[15px] leading-relaxed break-words shadow-sm"
-                    >
-                      {msg.display || msg.content}
-                    </div>
-                  ) : (
-                    <div className="flex items-start gap-3 w-full group">
-                      <img
-                        src="/icon.png?v=2"
-                        alt="MOMO 1"
-                        className="w-7 h-7 rounded-lg object-contain shrink-0 mt-0.5 shadow-xs"
-                      />
-                      <div className="flex-1 min-w-0 flex flex-col">
-                        {/* Assistant Content */}
-                        <div
-                          dir="auto"
-                          className="w-full text-[#1A1A1A] dark:text-[#F4F4F5] text-[15px] leading-relaxed break-words prose dark:prose-invert max-w-none"
-                        >
-                        {isStreaming && idx === messages.length - 1 && !msg.content ? (
-                          /* WhatsApp-style 3-Dot Animated Typing Bubble */
-                          <div className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] rounded-full shadow-xs">
-                            <span className="wa-dot" />
-                            <span className="wa-dot" />
-                            <span className="wa-dot" />
-                          </div>
-                        ) : (
-                          <>
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                code({ node, inline, className, children, ...props }: any) {
-                                  const match = /language-(\w+)/.exec(className || "");
-                                  const codeString = String(children).replace(/\n$/, "");
-
-                                  if (!inline && match) {
-                                    return (
-                                      <CodeBlock language={match[1]} value={codeString} />
-                                    );
-                                  }
-                                  return (
-                                    <code
-                                      className="bg-[#F8F8F8] dark:bg-[#1A1A1E] border border-[#E8E8E8] dark:border-[#2D2D33] px-1.5 py-0.5 rounded text-[13.5px] font-mono"
-                                      {...props}
-                                    >
-                                      {children}
-                                    </code>
-                                  );
-                                },
-                              }}
-                            >
-                              {msg.content}
-                            </ReactMarkdown>
-                            {isStreaming && idx === messages.length - 1 && (
-                              <span className="inline-flex items-center gap-1 ml-2 align-middle">
-                                <span className="wa-dot !w-1.5 !h-1.5" />
-                                <span className="wa-dot !w-1.5 !h-1.5" />
-                                <span className="wa-dot !w-1.5 !h-1.5" />
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-
-                      {/* Action Bar (Audio Listen & Copy) */}
-                      {!isStreaming && msg.content && (
-                        <div className="flex items-center gap-2 mt-2 opacity-0 group-hover:opacity-100 transition-opacity no-print">
-                          <button
-                            onClick={() => handlePlayVoice(msg.content, idx)}
-                            className="p-1 text-[#8E8E93] hover:text-[#2563EB] text-xs flex items-center gap-1 rounded hover:bg-[#F4F4F4] dark:hover:bg-[#222225] transition"
-                            title={playingAudioIdx === idx ? "إيقاف الصوت" : "استماع للرد بصوت طبيعي"}
-                          >
-                            {playingAudioIdx === idx ? (
-                              <>
-                                <VolumeX size={14} className="text-[#EF4444]" />
-                                <span className="text-[#EF4444] text-[11px]">إيقاف</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 size={14} />
-                                <span className="text-[11px]">استماع 🔊</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 3. Bottom Input Area */}
-        <div className="shrink-0 w-full px-4 pb-4 pt-2 flex flex-col items-center justify-center bg-transparent no-print">
-          <div className="w-full max-w-[740px] glass-input-box rounded-[24px] px-4 py-3 flex flex-col shadow-sm focus-within:shadow-md transition">
-            {/* Attached File / Image Chip Preview */}
-            {attachedFile && (
-              <div className="flex items-center gap-2 mb-2">
-                <div className="inline-flex items-center gap-2 bg-white dark:bg-[#2A2A2E] border border-[#E5E5E5] dark:border-[#3A3A40] px-3 py-1 rounded-xl text-xs text-[#1A1A1A] dark:text-[#F4F4F5] shadow-sm">
-                  {attachedFile.isImage ? (
-                    <>
-                      {attachedFile.dataUrl && (
-                        <img src={attachedFile.dataUrl} alt="preview" className="w-5 h-5 rounded object-cover" />
-                      )}
-                      <ImageIcon size={14} strokeWidth={1.8} className="text-[#10B981]" />
-                    </>
-                  ) : (
-                    <FileText size={14} strokeWidth={1.8} className="text-[#3B82F6]" />
-                  )}
-                  <span className="max-w-[260px] truncate">{attachedFile.name} ({attachedFile.sizeKb} KB)</span>
-                  {ocrLoading && <span className="text-[10px] text-[#3B82F6] animate-pulse">جاري استخراج نصوص OCR...</span>}
-                  <button
-                    onClick={() => setAttachedFile(null)}
-                    className="text-[#8E8E93] hover:text-[#EF4444] transition"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Auto Expanding Textarea */}
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              dir="auto"
-              value={inputText}
-              onChange={handleTextareaInput}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  if (isStreaming) {
-                    handleStopStreaming();
-                  } else {
-                    handleSendMessage();
-                  }
-                }
+    <div
+      className={`theme-surface font-sans antialiased h-screen w-screen overflow-hidden flex select-none relative ${
+        theme === "light"
+          ? "bg-[radial-gradient(ellipse_at_center,#ffffff_0%,#f0f1f5_100%)] text-neutral-800"
+          : "bg-[radial-gradient(ellipse_at_center,#171717_0%,#000_100%)] text-neutral-300"
+      }`}
+    >
+      <DotPattern
+        width={18}
+        height={18}
+        cx={1}
+        cy={1}
+        cr={1}
+        className={
+          theme === "light"
+            ? "fill-neutral-900/20 [mask-image:radial-gradient(650px_circle_at_center,white,transparent)]"
+            : "fill-white/25 [mask-image:radial-gradient(650px_circle_at_center,white,transparent)]"
+        }
+      />
+      {/* Saved Chats Popover (anchored cleanly under Top NavBar) */}
+      {historyPopoverOpen && (
+        <div
+          ref={historyPopoverRef}
+          className="fixed top-16 left-1/2 -translate-x-1/2 w-80 glass-dropdown rounded-2xl p-2.5 z-50 space-y-2"
+        >
+          <div className="px-2 py-1 flex items-center justify-between text-[11px] font-mono text-zinc-400">
+            <span>CHATS ({chatList.length})</span>
+            <button
+              onClick={() => {
+                setHistoryPopoverOpen(false);
+                handleStartNewChat();
               }}
-              placeholder={isListening ? "🎙️ جاري الاستماع إلى صوتك الآن..." : "Send a message... / اكتب رسالتك..."}
-              className={`w-full bg-transparent border-0 outline-none resize-none text-[15px] leading-normal text-[#1A1A1A] dark:text-[#F4F4F5] placeholder-[#8E8E93] min-h-[38px] max-h-[160px] overflow-y-auto ${
-                isListening ? "placeholder-red-500 font-medium" : ""
-              }`}
-            />
-
-            {/* Bottom-Right Action Bar */}
-            <div className="flex items-center justify-between mt-2 pt-1">
-              {/* Left Action Buttons */}
-              <div className="flex items-center gap-2">
-                {/* File / Image Attach Button */}
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-8 h-8 rounded-full bg-white dark:bg-[#2A2A2E] border border-[#E5E5E5] dark:border-[#3A3A40] flex items-center justify-center text-[#555555] dark:text-[#A1A1AA] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] shadow-sm hover:scale-105 transition"
-                  title="إرفاق ملف (PDF, Word, Code, Image)"
-                >
-                  <Paperclip size={16} strokeWidth={1.8} />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  onChange={handleFileChange}
-                  className="hidden"
-                  accept=".pdf,.docx,.txt,.md,.json,.csv,.py,.js,.html,.css,.png,.jpg,.jpeg,.webp"
-                />
-
-                {/* Microphone Button (STT) */}
-                <button
-                  onClick={toggleSpeechRecognition}
-                  className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-sm hover:scale-105 transition ${
-                    isListening
-                      ? "bg-red-500 border-red-500 text-white animate-pulse"
-                      : "bg-white dark:bg-[#2A2A2E] border-[#E5E5E5] dark:border-[#3A3A40] text-[#555555] dark:text-[#A1A1AA] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5]"
-                  }`}
-                  title={isListening ? "إيقاف التسجيل الصوتي" : "تحدث بصوتك (Speech-to-Text)"}
-                >
-                  {isListening ? <MicOff size={16} /> : <Mic size={16} strokeWidth={1.8} />}
-                </button>
-
-                {/* Knowledge Base (RAG) Globe Toggle */}
-                <button
-                  onClick={() => setIsRagActive(!isRagActive)}
-                  className={`w-8 h-8 rounded-full border flex items-center justify-center shadow-sm hover:scale-105 transition ${
-                    isRagActive
-                      ? "bg-[#2563EB] border-[#2563EB] text-white"
-                      : "bg-white dark:bg-[#2A2A2E] border-[#E5E5E5] dark:border-[#3A3A40] text-[#555555] dark:text-[#A1A1AA] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5]"
-                  }`}
-                  title={isRagActive ? "قاعدة المعرفة (RAG) مفعلة" : "تفعيل البحث في مستندات قاعدة المعرفة"}
-                >
-                  <Globe size={16} strokeWidth={1.8} />
-                </button>
-              </div>
-
-              {/* Right Action Buttons */}
-              <div className="flex items-center gap-2">
-                {/* Model Selector Dropdown Pill */}
-                <div className="relative">
-                  <button
-                    onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
-                    className="bg-white dark:bg-[#2A2A2E] border border-[#E5E5E5] dark:border-[#3A3A40] px-3 py-1.5 rounded-[18px] flex items-center gap-1.5 text-xs font-medium text-[#1A1A1A] dark:text-[#F4F4F5] shadow-sm hover:bg-[#F0F0F0] dark:hover:bg-[#35353A] transition"
-                  >
-                    <span>{currentModel}</span>
-                    <ChevronDown size={12} strokeWidth={2.2} />
-                  </button>
-
-                  {modelDropdownOpen && (
-                    <div className="absolute bottom-full right-0 mb-2 w-56 bg-white dark:bg-[#2A2A2E] border border-[#ECECEC] dark:border-[#26262A] rounded-xl shadow-lg p-1.5 flex flex-col z-50">
-                      <div
-                        onClick={() => {
-                          setCurrentModel("momo1-pro");
-                          setModelDropdownOpen(false);
-                        }}
-                        className={`p-2 rounded-lg text-xs cursor-pointer transition ${
-                          currentModel === "momo1-pro"
-                            ? "bg-[#EFEFEF] dark:bg-[#35353A] font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]"
-                            : "text-[#555555] dark:text-[#A1A1AA] hover:bg-[#EFEFEF] dark:hover:bg-[#35353A]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span>momo1-pro</span>
-                          <span className="text-[10px] bg-[#3B82F6]/10 text-[#3B82F6] px-1.5 py-0.5 rounded-full font-medium">ذكي ومتقن</span>
-                        </div>
-                        <div className="text-[10.5px] text-[#8E8E93] font-normal mt-0.5">3.1B • تفكير عميق، فصاحة لغوية وبرمجة</div>
-                      </div>
-                      <div
-                        onClick={() => {
-                          setCurrentModel("momo1-turbo");
-                          setModelDropdownOpen(false);
-                        }}
-                        className={`p-2 rounded-lg text-xs cursor-pointer transition ${
-                          currentModel === "momo1-turbo"
-                            ? "bg-[#EFEFEF] dark:bg-[#35353A] font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]"
-                            : "text-[#555555] dark:text-[#A1A1AA] hover:bg-[#EFEFEF] dark:hover:bg-[#35353A]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span>momo1-turbo</span>
-                          <span className="text-[10px] bg-emerald-500/10 text-emerald-600 px-1.5 py-0.5 rounded-full font-medium">سريع جداً</span>
-                        </div>
-                        <div className="text-[10.5px] text-[#8E8E93] font-normal mt-0.5">1.5B • ردود لحظية فائقة السرعة</div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Send / Stop Button */}
-                <button
-                  onClick={isStreaming ? handleStopStreaming : handleSendMessage}
-                  disabled={!isStreaming && !inputText.trim() && !attachedFile}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition ${
-                    isStreaming
-                      ? "bg-[#1A1A1A] dark:bg-white text-white dark:text-[#121214] cursor-pointer hover:scale-105"
-                      : inputText.trim() || attachedFile
-                      ? "bg-[#1A1A1A] dark:bg-white text-white dark:text-[#121214] shadow-sm hover:scale-105 cursor-pointer"
-                      : "bg-[#E2E2E2] dark:bg-[#333338] text-[#A0A0A0] dark:text-[#77777D] cursor-not-allowed"
-                  }`}
-                  title={isStreaming ? "Stop generation" : "Send message"}
-                >
-                  {isStreaming ? (
-                    <Square size={12} fill="currentColor" />
-                  ) : (
-                    <ArrowUp size={16} strokeWidth={2.4} />
-                  )}
-                </button>
-              </div>
-            </div>
+              className="text-white hover:text-neutral-300 cursor-pointer flex items-center gap-1"
+            >
+              <Plus size={11} />
+              <span>New</span>
+            </button>
           </div>
-
-          {/* AI Disclaimer Note */}
-          <p className="mt-2 text-center text-[11.5px] text-[#8E8E93] dark:text-[#71717A] select-none tracking-normal">
-            MOMO 1 ذكاء اصطناعي قد يرتكب أخطاء، لذا يُرجى التحقق دائماً من المعلومات المهمة.
-          </p>
-        </div>
-      </main>
-
-      {/* 4. Settings Modal with Personas & Preferences (No Prompt Editing) */}
-      {activeNav === "settings" && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-md flex items-center justify-center z-50 p-4">
-          <div className="glass-surface bg-white/95 dark:bg-[#18181B]/95 border border-black/10 dark:border-white/10 rounded-2xl w-full max-w-[560px] p-6 shadow-2xl max-h-[88vh] overflow-y-auto">
-            {/* Header */}
-            <div className="flex justify-between items-center mb-6 pb-3 border-b border-black/5 dark:border-white/5">
-              <div className="flex items-center gap-3">
-                <img src="/icon.png?v=2" alt="MOMO 1" className="w-9 h-9 rounded-xl object-contain shadow-sm" />
-                <div>
-                  <h3 className="text-base font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]">MOMO 1</h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">الإعدادات وتفضيلات النظام</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setActiveNav("chat")}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-black/5 dark:hover:bg-white/5 transition"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* AI Operation Mode (Personas) */}
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-2.5">
-                <label className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-                  نمط تشغيل الذكاء الاصطناعي (AI Operation Mode)
-                </label>
-                <span className="text-[11px] text-zinc-400 dark:text-zinc-500">اختر أسلوب عمل MOMO 1</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {Object.entries(PRESET_PERSONAS).map(([key, p]) => {
-                  const isActive = selectedPersona === key;
-                  return (
-                    <div
-                      key={key}
-                      onClick={() => {
-                        setSelectedPersona(key);
-                        localStorage.setItem("momo1_persona", key);
-                      }}
-                      className={`p-3 rounded-xl border text-xs cursor-pointer transition flex flex-col justify-between ${
-                        isActive
-                          ? "border-zinc-800 dark:border-zinc-200 bg-zinc-900/5 dark:bg-white/10 font-semibold text-zinc-900 dark:text-zinc-100 shadow-xs"
-                          : "border-black/5 dark:border-white/5 hover:bg-black/5 dark:hover:bg-white/5 text-zinc-600 dark:text-zinc-300"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-medium text-[13px]">{p.title}</span>
-                        {isActive && <Check size={14} className="text-zinc-900 dark:text-zinc-100 shrink-0" />}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-relaxed">
-                        {p.desc}
-                      </div>
+          <div className="max-h-72 overflow-y-auto space-y-1">
+            {chatList.length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-500 font-arabic">لا توجد محادثات بعد.</div>
+            ) : (
+              <>
+                {todayChats.length > 0 && (
+                  <div className="px-2 pt-1 text-[10px] font-mono text-zinc-500 uppercase">Today</div>
+                )}
+                {todayChats.map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => {
+                      handleLoadChat(c.id);
+                      setHistoryPopoverOpen(false);
+                    }}
+                    className={`group flex items-center justify-between px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
+                      activeChatId === c.id
+                        ? "bg-white/[0.12] text-white border border-white/[0.14]"
+                        : "text-zinc-300 hover:bg-white/[0.07]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <MessageSquare size={12} className="text-zinc-400 shrink-0" />
+                      <span className="truncate">{c.title}</span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Storage & Auto Archive */}
-            <div className="mb-5 p-3.5 rounded-xl border border-black/5 dark:border-white/5 bg-black/[0.02] dark:bg-white/[0.02] flex items-center justify-between">
-              <div>
-                <div className="font-medium text-sm text-[#1A1A1A] dark:text-[#F4F4F5]">الذاكرة والأرشفة التلقائية</div>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  حفظ تلقائي لكل محادثة بصيغة Markdown (.md) وفهرستها في RAG
-                </div>
-              </div>
-              <span className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                مفعّل دائماً
-              </span>
-            </div>
-
-            {/* Dark Mode Switch */}
-            <div className="flex items-center justify-between py-3.5 border-t border-black/5 dark:border-white/5 text-sm">
-              <div>
-                <div className="font-medium text-[#1A1A1A] dark:text-[#F4F4F5]">الوضع الداكن (Dark Mode)</div>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">التبديل بين المظهر الفاتح والداكن</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={darkMode}
-                onChange={(e) => setDarkMode(e.target.checked)}
-                className="w-5 h-5 accent-zinc-700 dark:accent-zinc-300 cursor-pointer"
-              />
-            </div>
-
-            {/* System Info */}
-            <div className="py-3.5 border-t border-black/5 dark:border-white/5 text-sm flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="font-medium text-[#1A1A1A] dark:text-[#F4F4F5]">طبيعة التشغيل</div>
-                  <div className="text-xs text-zinc-500 dark:text-zinc-400">Windows Native Application</div>
-                </div>
-                <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                  100% محلي • دون إنترنت
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pt-1">
-                <span>سعة نافذة السياق (Context Window)</span>
-                <span className="font-mono font-medium text-zinc-700 dark:text-zinc-300">20,480 Tokens</span>
-              </div>
-            </div>
-
-            {/* Developer Info */}
-            <div className="flex items-center justify-between pt-3.5 border-t border-black/5 dark:border-white/5 text-sm">
-              <div>
-                <div className="font-medium text-[#1A1A1A] dark:text-[#F4F4F5]">المطور والمبرمج (Developer)</div>
-                <div className="text-xs text-zinc-500 dark:text-zinc-400">Sole Creator & Engineer</div>
-              </div>
-              <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                محمد شعبان (Mohamed Shaaban)
-              </div>
-            </div>
+                    <button
+                      onClick={(e) => handleDeleteChat(c.id, e)}
+                      className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-rose-400 p-1 transition cursor-pointer"
+                      title="حذف"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+                {previousChats.length > 0 && (
+                  <div className="px-2 pt-2 text-[10px] font-mono text-zinc-500 uppercase">Previous 7 Days</div>
+                )}
+                {previousChats.map((c) => (
+                  <div
+                    key={c.id}
+                    onClick={() => {
+                      handleLoadChat(c.id);
+                      setHistoryPopoverOpen(false);
+                    }}
+                    className={`group flex items-center justify-between px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
+                      activeChatId === c.id
+                        ? "bg-white/[0.12] text-white border border-white/[0.14]"
+                        : "text-zinc-300 hover:bg-white/[0.07]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <MessageSquare size={12} className="text-zinc-400 shrink-0" />
+                      <span className="truncate">{c.title}</span>
+                    </div>
+                    <button
+                      onClick={(e) => handleDeleteChat(c.id, e)}
+                      className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-rose-400 p-1 transition cursor-pointer"
+                      title="حذف"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         </div>
       )}
 
-      {/* 5. Apps & RAG Knowledge Base Dashboard Modal */}
-      {activeNav === "apps" && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-[#18181A] border border-[#ECECEC] dark:border-[#26262A] rounded-2xl w-[90%] max-w-[620px] p-6 shadow-xl max-h-[85vh] flex flex-col">
-            <div className="flex justify-between items-center mb-3 shrink-0">
-              <div className="flex items-center gap-2">
-                <Database size={20} className="text-[#3B82F6]" />
-                <h3 className="text-lg font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]">قاعدة المعرفة والمستندات (Local RAG)</h3>
-              </div>
-              <button
-                onClick={() => setActiveNav("chat")}
-                className="text-[#8E8E93] hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] p-1"
-              >
-                <X size={18} />
-              </button>
+      {/* Main Frosted Blur Workspace */}
+      <div className="flex-1 flex overflow-hidden relative w-full h-full z-10">
+        {/* BEGIN: Main Stage */}
+        <main
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className="flex-1 flex flex-col justify-between h-full relative overflow-hidden"
+        >
+          {/* Non-Overlapping Top Bar Row */}
+          <header className="w-full h-14 px-4 pt-2 flex items-center justify-between gap-2 shrink-0 z-30 relative">
+            <div className="w-8 shrink-0 hidden sm:block" />
+            <div className="flex-1 flex justify-center min-w-0">
+              <NavBar inline items={navItems} activeItem={activeNavLabel} />
             </div>
-
-            <p className="text-xs text-[#8E8E93] mb-4 shrink-0">
-              فهرسة المستندات محلياً باستخدام موديل <b>BAAI/bge-m3</b> فائق الدقة. استفسر عن أي شيء في ملفاتك وسيستشهد MOMO 1 بها بدقة.
-            </p>
-
-            {/* Upload Zone */}
-            <div
-              onClick={() => ragUploadInputRef.current?.click()}
-              className="border-2 border-dashed border-[#E5E5E5] dark:border-[#333338] hover:border-[#3B82F6] rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition mb-4 shrink-0 bg-[#FBFBFB] dark:bg-[#1E1E22]"
-            >
-              <input
-                ref={ragUploadInputRef}
-                type="file"
-                onChange={handleRagUpload}
-                className="hidden"
-                accept=".pdf,.docx,.txt,.md,.json,.csv,.py,.js"
-              />
-              <Database size={28} className="text-[#3B82F6] mb-2" />
-              <div className="text-xs font-semibold text-[#1A1A1A] dark:text-[#F4F4F5]">
-                {ragUploading ? "جاري قراءة وفهرسة المستند محلياً..." : "اضغط لرفع مستند إلى قاعدة المعرفة (PDF, DOCX, TXT, Code)"}
-              </div>
-              <div className="text-[11px] text-[#8E8E93] mt-0.5">يتم تقسيم المستند وتوليد تضمينات 1024d وحفظها في SQLite</div>
-            </div>
-
-            {/* Document List */}
-            <div className="flex-1 overflow-y-auto mb-4 border border-[#ECECEC] dark:border-[#26262A] rounded-xl divide-y divide-[#ECECEC] dark:divide-[#26262A]">
-              {ragDocs.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#8E8E93]">
-                  لا توجد مستندات مفهرسة بعد. ارفع أول مستند بالأعلى لتفعيل البحث الذكي!
-                </div>
-              ) : (
-                ragDocs.map((doc) => (
-                  <div key={doc.id} className="p-3 flex items-center justify-between hover:bg-[#F9F9F9] dark:hover:bg-[#222225] transition text-xs">
-                    <div className="flex items-center gap-2.5 truncate flex-1">
-                      {doc.filename.startsWith("chat_") ? (
-                        <MessageSquare size={16} className="text-[#10B981] shrink-0" />
-                      ) : (
-                        <FileText size={16} className="text-[#3B82F6] shrink-0" />
-                      )}
-                      <div className="truncate">
-                        <div className="font-semibold text-[#1A1A1A] dark:text-[#F4F4F5] truncate flex items-center gap-2">
-                          <span className="truncate">{doc.filename}</span>
-                          {doc.filename.startsWith("chat_") && (
-                            <span className="text-[10px] bg-[#10B981]/10 text-[#10B981] px-1.5 py-0.2 rounded-full font-medium shrink-0">
-                              محادثة تلقائية
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10.5px] text-[#8E8E93] flex items-center gap-2 mt-0.5">
-                          <span>{doc.size_kb} KB</span>
-                          <span>•</span>
-                          <span>{doc.chunk_count} مقطع متجهي</span>
-                          <span>•</span>
-                          <span>{new Date(doc.created_at).toLocaleDateString("ar-EG")}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleDeleteRagDoc(doc.id)}
-                      className="p-1.5 text-[#8E8E93] hover:text-[#EF4444] rounded-lg transition"
-                      title="حذف المستند"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))
+            <div className="flex items-center gap-1.5 shrink-0">
+              {messages.length > 0 && (
+                <>
+                  <button
+                    onClick={handleExportMarkdown}
+                    className="w-8 h-8 rounded-full glass-orb-btn flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer"
+                    title="تصدير Markdown"
+                  >
+                    <Download size={14} />
+                  </button>
+                  <button
+                    onClick={handleExportPrint}
+                    className="w-8 h-8 rounded-full glass-orb-btn flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer"
+                    title="طباعة / PDF"
+                  >
+                    <FileText size={14} />
+                  </button>
+                </>
+              )}
+              {previewItem && (
+                <button
+                  onClick={() => setRightPanelOpen(!rightPanelOpen)}
+                  className={`w-8 h-8 rounded-full glass-orb-btn flex items-center justify-center cursor-pointer ${
+                    rightPanelOpen ? "text-white border-white/40" : "text-zinc-200 hover:text-white"
+                  }`}
+                  title={rightPanelOpen ? "إخفاء المعاينة" : "إظهار المعاينة"}
+                >
+                  <PanelRight size={14} />
+                </button>
               )}
             </div>
-
-            {/* Test Semantic Search Box */}
-            <div className="shrink-0 flex items-center gap-2">
-              <input
-                type="text"
-                value={ragSearchQuery}
-                onChange={(e) => setRagSearchQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleRagSearchTest()}
-                placeholder="جرّب بحثاً دلالياً في مستنداتك..."
-                className="flex-1 text-xs px-3 py-2 rounded-xl border border-[#ECECEC] dark:border-[#26262A] bg-[#F9F9F9] dark:bg-[#202023] outline-none"
-              />
-              <button
-                onClick={handleRagSearchTest}
-                className="px-3.5 py-2 bg-[#2563EB] text-white rounded-xl text-xs font-semibold hover:bg-[#1D4ED8] transition"
-              >
-                بحث تجريبي
-              </button>
+          </header>
+          {/* Drag & Drop Frosted Glass Overlay */}
+          {isDragging && (
+            <div className="absolute inset-0 z-50 bg-zinc-900/50 backdrop-blur-2xl border-2 border-dashed border-sky-300/40 m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
+              <div className="w-14 h-14 rounded-2xl bg-white/10 border border-white/25 flex items-center justify-center mb-3 shadow-lg">
+                <Paperclip size={26} className="text-sky-200" />
+              </div>
+              <p className="text-base font-semibold text-white font-arabic">أفلت الملف أو الصورة هنا</p>
             </div>
+          )}
 
-            {/* Search Test Preview */}
-            {ragSearchResults.length > 0 && (
-              <div className="mt-3 p-3 bg-[#F4F4F5] dark:bg-[#222225] rounded-xl text-xs max-h-36 overflow-y-auto shrink-0">
-                <div className="font-semibold mb-1 text-[#2563EB]">نتائج البحث الأكثر صلة:</div>
-                {ragSearchResults.map((r, i) => (
-                  <div key={i} className="mb-1.5 border-b border-[#E5E5E5] dark:border-[#333338] pb-1">
-                    <div className="text-[10.5px] font-medium text-[#8E8E93]">
-                      [{r.filename}] - نسبة التطابق: {Math.round(r.score * 100)}%
-                    </div>
-                    <div className="text-[11.5px] mt-0.5">{r.text}</div>
+          {/* Center Scroll / Ultra-Minimal Hero Stage */}
+          <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-4 pt-3 pb-6 flex flex-col z-10 relative">
+            {messages.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center px-4 max-w-xl mx-auto w-full -mt-6 select-none">
+                <div className="relative group mb-5">
+                  <div className="absolute -inset-4 bg-gradient-to-tr from-white/15 via-white/5 to-transparent rounded-full blur-2xl opacity-75 group-hover:opacity-100 transition duration-700" />
+                  <div className="relative w-16 h-16 rounded-3xl glass-panel flex items-center justify-center p-0">
+                    <span className="text-2xl text-white font-mono font-light select-none">⌘</span>
+                  </div>
+                </div>
+
+                <h1 className="text-3xl md:text-4xl font-serif font-medium tracking-tight title-shimmer text-center">
+                  MOMO 2
+                </h1>
+              </div>
+            ) : (
+              /* Active Message Stream */
+              <div className="max-w-[740px] w-full mx-auto flex flex-col gap-6 select-text pb-4">
+                {messages.map((msg, idx) => (
+                  <div
+                    key={idx}
+                    dir="auto"
+                    className={`flex flex-col w-full ${msg.role === "user" ? "items-end" : "items-start"}`}
+                  >
+                    {msg.role === "user" ? (
+                      <div
+                        dir="auto"
+                        className="bg-white/[0.09] border border-white/[0.16] border-t-white/[0.26] text-zinc-100 px-4 py-2.5 rounded-2xl max-w-[82%] text-[15px] leading-relaxed break-words shadow-lg backdrop-blur-2xl flex flex-col gap-2"
+                      >
+                        {msg.attachment && (
+                          msg.attachment.isImage && msg.attachment.dataUrl ? (
+                            <div
+                              onClick={() => {
+                                setPreviewItem(msg.attachment!);
+                                setRightPanelOpen(true);
+                              }}
+                              className="group/img relative rounded-xl overflow-hidden border border-white/[0.12] max-w-[260px] cursor-pointer"
+                              title="انقر لفتح الصورة في اللوحة الجانبية"
+                            >
+                              <img src={msg.attachment.dataUrl} alt={msg.attachment.name} className="w-full max-h-48 object-cover transition group-hover/img:scale-[1.02]" />
+                              <div className="px-2.5 py-1 bg-black/70 backdrop-blur-md text-[11px] text-zinc-300 flex items-center justify-between">
+                                <span className="truncate">{msg.attachment.name}</span>
+                                <span className="text-zinc-400 shrink-0 ml-2">{msg.attachment.sizeKb} KB</span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={() => {
+                                setPreviewItem(msg.attachment!);
+                                setRightPanelOpen(true);
+                              }}
+                              className="inline-flex items-center gap-2 bg-white/[0.08] hover:bg-white/[0.12] border border-white/[0.12] px-3 py-1.5 rounded-xl text-xs text-zinc-200 self-start cursor-pointer transition"
+                              title="انقر لمعاينة محتوى الملف"
+                            >
+                              <FileText size={14} className="text-zinc-300 shrink-0" />
+                              <span className="font-medium truncate max-w-[220px]">{msg.attachment.name}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.1] text-zinc-300 font-mono">{msg.attachment.sizeKb} KB</span>
+                            </div>
+                          )
+                        )}
+                        <div>{msg.display || msg.content}</div>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-3 w-full group">
+                        <div className="w-7 h-7 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-200 font-mono text-sm shrink-0 mt-0.5 shadow-xs">
+                          ⌘
+                        </div>
+                        <div className="flex-1 min-w-0 flex flex-col">
+                          {/* Assistant Content (Claude Editorial Prose) */}
+                          <div
+                            dir="auto"
+                            className="w-full break-words prose prose-invert max-w-none claude-prose"
+                          >
+                            {isStreaming && idx === messages.length - 1 && !msg.content ? (
+                              <div className="inline-flex items-center gap-1.5 px-4 py-2 bg-canvas-surface/80 border border-white/[0.06] rounded-full shadow-xs">
+                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse delay-75" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse delay-150" />
+                              </div>
+                            ) : (
+                              <>
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm]}
+                                  components={{
+                                    a({ href, children, ...props }: any) {
+                                      return (
+                                        <a
+                                          href={href}
+                                          onClick={(e) => {
+                                            if (href && href.startsWith("http")) {
+                                              e.preventDefault();
+                                              openExternalSourceUrl(href);
+                                            }
+                                          }}
+                                          className="text-sky-400 hover:underline cursor-pointer"
+                                          {...props}
+                                        >
+                                          {children}
+                                        </a>
+                                      );
+                                    },
+                                    code({ node, className, children, ...props }: any) {
+                                      const match = /language-(\w+)/.exec(className || "");
+                                      const codeString = String(children).replace(/\n$/, "");
+                                      const isInline = !className && !codeString.includes("\n");
+
+                                      if (!isInline && match) {
+                                        return (
+                                          <CodeBlock language={match[1]} value={codeString} />
+                                        );
+                                      }
+                                      return (
+                                        <code
+                                          className="bg-white/[0.06] border border-white/[0.08] px-1.5 py-0.5 rounded text-[13.5px] font-mono text-zinc-200"
+                                          {...props}
+                                        >
+                                          {children}
+                                        </code>
+                                      );
+                                    },
+                                  }}
+                                >
+                                  {msg.content}
+                                </ReactMarkdown>
+                                {isStreaming && idx === messages.length - 1 && (
+                                  <span className="inline-flex items-center gap-1 ml-2 align-middle">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {/* Web Search Grounding Citations */}
+                          {msg.sources && msg.sources.length > 0 && (
+                            <div className="mt-3 pt-2.5 border-t border-white/[0.07] flex flex-col gap-1.5">
+                              <span className="text-[10.5px] font-mono text-zinc-400 flex items-center gap-1.5">
+                                <Globe size={12} className="text-sky-400" />
+                                <span>المصادر الحية (Live Web Sources):</span>
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {msg.sources.map((src, sIdx) => (
+                                  <button
+                                    key={sIdx}
+                                    onClick={() => openExternalSourceUrl(src.url)}
+                                    className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] text-zinc-200 flex items-center gap-1.5 transition cursor-pointer max-w-[260px]"
+                                    title={src.url}
+                                  >
+                                    <span className="text-sky-400 font-mono font-bold">[{sIdx + 1}]</span>
+                                    <span className="truncate">{src.title}</span>
+                                    <ExternalLink size={10} className="text-zinc-400 shrink-0" />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Action Bar (Audio Listen & Copy) */}
+                          {!isStreaming && msg.content && (
+                            <div className="flex items-center gap-2 mt-2 opacity-0 group-hover:opacity-100 transition-opacity no-print">
+                              <button
+                                onClick={() => handlePlayVoice(msg.content, idx)}
+                                className="p-1 text-zinc-400 hover:text-sky-400 text-xs flex items-center gap-1 rounded hover:bg-white/[0.04] transition"
+                                title={playingAudioIdx === idx ? "إيقاف الصوت" : "استماع للرد بصوت طبيعي"}
+                              >
+                                {playingAudioIdx === idx ? (
+                                  <>
+                                    <VolumeX size={14} className="text-rose-400" />
+                                    <span className="text-rose-400 text-[11px]">إيقاف</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Volume2 size={14} />
+                                    <span className="text-[11px]">استماع 🔊</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
             )}
           </div>
+
+          {/* BEGIN: Sleek Ultra-Compact Input Bar with Glassy Gray Blur */}
+          <div className="w-full max-w-xl mx-auto px-4 pb-4 flex flex-col items-center z-10 relative">
+            <div className="w-full glass-input rounded-2xl px-3 py-2 relative">
+              {/* Attached File Chip Preview (Staging Area) */}
+              {attachedFile && (
+                <div className="flex items-center gap-2 mb-2.5">
+                  <div className="inline-flex items-center gap-2.5 bg-white/[0.06] border border-white/[0.12] px-3 py-1.5 rounded-xl text-xs text-zinc-200 shadow-sm backdrop-blur-md">
+                    {attachedFile.isImage ? (
+                      <>
+                        {attachedFile.dataUrl && (
+                          <img
+                            src={attachedFile.dataUrl}
+                            alt="preview"
+                            onClick={() => setLightboxImage({ src: attachedFile.dataUrl!, name: attachedFile.name })}
+                            className="w-7 h-7 rounded-lg object-cover cursor-zoom-in border border-white/[0.1]"
+                            title="معاينة الصورة"
+                          />
+                        )}
+                        <ImageIcon size={14} strokeWidth={1.8} className="text-emerald-400 shrink-0" />
+                      </>
+                    ) : (
+                      <FileText size={15} strokeWidth={1.8} className="text-sky-400 shrink-0" />
+                    )}
+                    <span className="max-w-[240px] truncate font-medium">{attachedFile.name}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] text-zinc-400 font-mono">
+                      {attachedFile.sizeKb} KB
+                    </span>
+                    {ocrLoading && <span className="text-[10.5px] text-sky-400 animate-pulse">⏳ جاري استخراج النصوص (OCR)...</span>}
+                    {fileLoading && <span className="text-[10.5px] text-sky-400 animate-pulse">⏳ جاري قراءة محتوى الملف...</span>}
+                    {!ocrLoading && !fileLoading && (
+                      <span className="text-[10px] text-emerald-400">✓ جاهز</span>
+                    )}
+                    <button
+                      onClick={() => setAttachedFile(null)}
+                      className="text-zinc-400 hover:text-rose-400 transition ml-1 cursor-pointer"
+                      title="إزالة المرفق"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Textarea */}
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                dir="auto"
+                value={inputText}
+                onChange={handleTextareaInput}
+                onPaste={handlePaste}
+                onKeyDown={(e) => {
+                  const shouldSend =
+                    sendKeyMode === "enter"
+                      ? e.key === "Enter" && !e.shiftKey
+                      : e.key === "Enter" && (e.ctrlKey || e.metaKey);
+                  if (shouldSend) {
+                    e.preventDefault();
+                    if (isStreaming) {
+                      handleStopStreaming();
+                    } else {
+                      handleSendMessage();
+                    }
+                  }
+                }}
+                placeholder={
+                  isListening
+                    ? "🎙️ جاري الاستماع إلى صوتك الآن... (تحدث ثم اضغط المايك ثانية للتحويل)"
+                    : isTranscribing
+                    ? "⏳ جاري تحويل الصوت إلى نص عبر الذكاء الاصطناعي..."
+                    : "Send a message... / اكتب رسالتك..."
+                }
+                className={`w-full bg-transparent border-0 focus:ring-0 text-zinc-100 placeholder-zinc-500 text-[13.5px] resize-none font-sans py-0.5 px-1.5 focus:outline-none leading-snug min-h-[26px] max-h-[140px] overflow-y-auto ${
+                  isListening ? "placeholder-red-400 font-medium" : isTranscribing ? "placeholder-amber-400 font-medium animate-pulse" : ""
+                }`}
+              />
+
+              {/* Control Toolbar (Ultra-Compact) */}
+              <div className="flex items-center justify-between pt-1 mt-0.5">
+                {/* Left: + Attach Button & Clean Model Selector */}
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
+                    title="إرفاق ملف أو صورة (PDF, Word, Code, Image)"
+                  >
+                    <Plus size={18} strokeWidth={1.8} />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    onChange={handleFileChange}
+                    className="hidden"
+                    accept=".pdf,.docx,.txt,.md,.json,.csv,.py,.js,.html,.css,.png,.jpg,.jpeg,.webp"
+                  />
+
+                  <div ref={modelDropdownRef} className="relative">
+                    <button
+                      onClick={() => {
+                        if (!modelDropdownOpen) refreshAllLocalModels();
+                        setModelDropdownOpen(!modelDropdownOpen);
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-white/[0.05] text-zinc-200 text-[13px] font-medium flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <span className="truncate max-w-[160px]">{currentModel || "اكتشاف الموديلات..."}</span>
+                      <ChevronDown size={13} strokeWidth={2} className="text-zinc-400" />
+                    </button>
+
+                    {modelDropdownOpen && (
+                      <div className="absolute bottom-full left-0 mb-2 w-72 glass-dropdown rounded-xl p-1.5 flex flex-col z-50 max-h-96 overflow-y-auto">
+                        <div className="px-2 py-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider flex items-center justify-between">
+                          <span>Local GGUF ({localGgufModels.length})</span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              refreshAllLocalModels();
+                            }}
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer normal-case font-arabic"
+                            title="تحديث الموديلات المحلية فوراً"
+                          >
+                            <RefreshCw size={10} className={refreshingModels ? "animate-spin" : ""} />
+                            <span>ربط/تحديث</span>
+                          </button>
+                        </div>
+                        {localGgufModels.length === 0 && ollamaModels.length === 0 && localServerModels.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModelDropdownOpen(false);
+                              setActiveNav("settings");
+                            }}
+                            className="p-2.5 my-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-amber-300 font-arabic text-center cursor-pointer"
+                          >
+                            لا توجد موديلات على الجهاز — اضغط لتنزيل Ollama أو فحص الموديلات
+                          </button>
+                        )}
+                        {localGgufModels.map((lm) => (
+                          <div
+                            key={lm.id}
+                            onClick={() => { setCurrentModel(lm.id); setModelDropdownOpen(false); }}
+                            className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between ${currentModel === lm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                          >
+                            <span className="truncate">{lm.name}</span>
+                            <span className="text-[10px] bg-sky-400/15 text-sky-400 px-1.5 py-0.5 rounded-full shrink-0">
+                              {lm.badge || "Local"}
+                            </span>
+                          </div>
+                        ))}
+
+                        {ollamaModels.length > 0 && (
+                          <>
+                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
+                              Ollama Local ({ollamaModels.length})
+                            </div>
+                            {ollamaModels.map((om) => (
+                              <div
+                                key={om.id}
+                                onClick={() => { setCurrentModel(om.id); setModelDropdownOpen(false); }}
+                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === om.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                              >
+                                <span className="truncate">{om.name}</span>
+                                <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-full font-mono shrink-0">
+                                  {om.thinking ? "Thinking • " : ""}{om.badge || "Ollama"}
+                                </span>
+                              </div>
+                            ))}
+                          </>
+                        )}
+
+                        {localServerModels.length > 0 && (
+                          <>
+                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
+                              LM Studio / Local Servers
+                            </div>
+                            {localServerModels.map((ls) => (
+                              <div
+                                key={ls.id}
+                                onClick={() => { setCurrentModel(ls.id); setModelDropdownOpen(false); }}
+                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === ls.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                              >
+                                <span className="truncate">{ls.name}</span>
+                                <span className="text-[10px] text-purple-300 bg-purple-500/15 px-1.5 py-0.5 rounded-full shrink-0">
+                                  {ls.badge || "Local"}
+                                </span>
+                              </div>
+                            ))}
+                          </>
+                        )}
+
+                        <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-emerald-400 uppercase tracking-wider border-t border-white/[0.06] mt-1 flex items-center justify-between">
+                          <span>⚡ Free Keyless Cloud</span>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setModelDropdownOpen(false); setActiveNav("settings"); }}
+                            className="text-sky-400 hover:underline lowercase cursor-pointer"
+                          >
+                            engines
+                          </button>
+                        </div>
+                        {freeCloudModels.map((fm) => (
+                          <div
+                            key={fm.id}
+                            onClick={() => { setCurrentModel(fm.id); setModelDropdownOpen(false); }}
+                            className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === fm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                          >
+                            <span className="truncate">{fm.name}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 shrink-0">
+                              {fm.badge || "Free"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: Web Search Toggle, Screen Awareness, Voice Mic & Blue Circular Send Button */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setUseWebSearch(!useWebSearch)}
+                    className={`px-2 py-1 rounded-lg flex items-center gap-1 text-xs transition cursor-pointer ${
+                      useWebSearch
+                        ? "bg-sky-500/20 text-sky-400 border border-sky-500/35 font-medium"
+                        : "text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    }`}
+                    title={useWebSearch ? "البحث الحي على الويب مفعّل" : "تفعيل البحث الحي على الويب مع المصادر"}
+                  >
+                    <Globe size={14} strokeWidth={1.7} />
+                    <span>Web</span>
+                  </button>
+
+                  <button
+                    onClick={handleCaptureScreen}
+                    disabled={screenCapturing}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                      screenCapturing
+                        ? "bg-sky-500/20 text-sky-400 animate-pulse"
+                        : "text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    }`}
+                    title="الوعي بالشاشة: التقاط لقطة للشاشة الحالية وسؤال النموذج عنها"
+                  >
+                    <Monitor size={16} strokeWidth={1.7} />
+                  </button>
+
+                  <button
+                    onClick={toggleSpeechRecognition}
+                    disabled={isTranscribing}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                      isListening
+                        ? "bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse"
+                        : isTranscribing
+                        ? "bg-amber-500/20 text-amber-400 border border-amber-500/30"
+                        : "text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    }`}
+                    title={
+                      isListening
+                        ? "اضغط لإيقاف التسجيل وتحويل صوتك إلى نص"
+                        : isTranscribing
+                        ? "جاري تحويل الصوت إلى نص..."
+                        : "تحدث بصوتك (Speech-to-Text)"
+                    }
+                  >
+                    {isListening ? (
+                      <MicOff size={16} />
+                    ) : isTranscribing ? (
+                      <span className="text-xs animate-spin inline-block">⏳</span>
+                    ) : (
+                      <Mic size={16} strokeWidth={1.7} />
+                    )}
+                  </button>
+
+                  {/* Circular Blue Send Button */}
+                  <button
+                    onClick={isStreaming ? handleStopStreaming : handleSendMessage}
+                    disabled={!isStreaming && !inputText.trim() && !attachedFile}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-all duration-200 active:scale-95 ${
+                      isStreaming
+                        ? "bg-rose-500 hover:bg-rose-600 text-white cursor-pointer shadow-[0_0_14px_rgba(244,63,94,0.45)]"
+                        : inputText.trim() || attachedFile
+                        ? "bg-[#3b82f6] hover:bg-[#2563eb] text-white cursor-pointer shadow-[0_0_16px_rgba(59,130,246,0.45)]"
+                        : "bg-[#3b82f6]/40 text-white/60 cursor-not-allowed"
+                    }`}
+                    title={isStreaming ? "إيقاف التوليد" : "إرسال الرسالة"}
+                  >
+                    {isStreaming ? (
+                      <Square size={12} fill="currentColor" />
+                    ) : (
+                      <ArrowRight size={16} strokeWidth={2.2} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Subtle Disclaimer */}
+            <p className="text-[11px] text-zinc-500 font-arabic mt-2 text-center tracking-normal select-none" dir="rtl">
+              MOMO 2 ذكاء اصطناعي مجاني ومحلي قد يرتكب أخطاء، لذا يُرجى التحقق دائماً من المعلومات المهمة.
+            </p>
+          </div>
+        </main>
+
+        {/* Collapsible Right Preview Sidebar for Files & Images */}
+        <aside
+          className={`h-full glass-rightbar flex flex-col shrink-0 transition-all duration-200 z-20 ${
+            rightPanelOpen && previewItem ? "w-80 lg:w-96" : "w-0 translate-x-full border-l-0 overflow-hidden"
+          }`}
+        >
+          {previewItem && (
+            <div className="flex flex-col h-full overflow-hidden">
+              {/* Right Panel Header */}
+              <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  {previewItem.isImage ? (
+                    <ImageIcon size={16} className="text-emerald-400 shrink-0" />
+                  ) : (
+                    <FileText size={16} className="text-sky-400 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-zinc-100 truncate">
+                      {previewItem.name}
+                    </div>
+                    <div className="text-[10.5px] text-zinc-400 font-mono">
+                      {previewItem.ext || "FILE"} • {previewItem.sizeKb} KB
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setRightPanelOpen(false)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition cursor-pointer"
+                  title="إغلاق لوحة المعاينة"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Right Panel Content */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {previewItem.isImage && previewItem.dataUrl && (
+                  <div
+                    onClick={() => setLightboxImage({ src: resolveApiUrl(previewItem.dataUrl!), name: previewItem.name })}
+                    className="rounded-xl overflow-hidden border border-white/[0.1] bg-black/50 cursor-zoom-in group relative"
+                    title="انقر للتكبير ملء الشاشة"
+                  >
+                    <img
+                      src={resolveApiUrl(previewItem.dataUrl)}
+                      alt={previewItem.name}
+                      className="w-full max-h-72 object-contain mx-auto transition group-hover:scale-[1.02]"
+                    />
+                  </div>
+                )}
+
+                {/* Extracted Text / File Content Viewer */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider font-mono">
+                      {previewItem.isImage ? "النص المستخرج من الصورة (OCR)" : "محتوى الملف المستخرج"}
+                    </span>
+                    {previewItem.content && (
+                      <button
+                        onClick={() => navigator.clipboard.writeText(previewItem.content || "")}
+                        className="text-[11px] text-zinc-400 hover:text-white flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] transition cursor-pointer"
+                      >
+                        <Copy size={11} />
+                        <span>نسخ</span>
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    dir="auto"
+                    className="p-3 rounded-xl bg-black/50 border border-white/[0.08] text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap font-mono max-h-[55vh] overflow-y-auto select-text"
+                  >
+                    {(ocrLoading || fileLoading) && !previewItem.content ? (
+                      <span className="text-zinc-400 animate-pulse">⏳ جاري استخراج وقراءة المحتوى...</span>
+                    ) : previewItem.content ? (
+                      previewItem.content
+                    ) : (
+                      <span className="text-zinc-500">لا يوجد محتوى نصي مستخرج.</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* OpenCode CLI Launcher */}
+      {activeNav === "code" && (
+        <Suspense fallback={null}>
+          <OpenCodeCliModal onClose={() => setActiveNav("chat")} />
+        </Suspense>
+      )}
+
+      {/* User Name Onboarding Modal */}
+      {showNameModal && (
+        <div
+          className="fixed inset-0 bg-black/80 backdrop-blur-md z-[70] flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => {
+            if (userName.trim()) setShowNameModal(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveUserName}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel rounded-2xl w-full max-w-md p-6 border border-white/[0.12] shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-400">
+                  <User size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-white font-arabic">
+                    {userName ? "تعديل اسمك" : "أهلاً بك في MOMO 2"}
+                  </h3>
+                  <p className="text-xs text-zinc-400 font-arabic">
+                    ما اسمك؟ سيتم حفظه محلياً لتخصيص تجربتك داخل البرنامج و MOMO Code.
+                  </p>
+                </div>
+              </div>
+              {userName && (
+                <button
+                  type="button"
+                  onClick={() => setShowNameModal(false)}
+                  className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+
+            <input
+              type="text"
+              autoFocus
+              required
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              placeholder="اكتب اسمك هنا (مثال: محمد)"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-black/50 border border-white/[0.12] text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-sky-400/60 font-arabic"
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              {userName && (
+                <button
+                  type="button"
+                  onClick={() => setShowNameModal(false)}
+                  className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-300 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={!nameDraft.trim()}
+                className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-black font-semibold text-xs transition cursor-pointer font-arabic"
+              >
+                حفظ الاسم وبدء الاستخدام
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 4. Antigravity-Style Settings Modal */}
+      {activeNav === "settings" && (
+        <Suspense fallback={null}>
+          <SettingsModal
+          onClose={() => setActiveNav("chat")}
+          personas={PRESET_PERSONAS}
+          selectedPersona={selectedPersona}
+          onSelectPersona={(key) => {
+            setSelectedPersona(key);
+            localStorage.setItem("momo1_persona", key);
+          }}
+          currentModel={currentModel}
+          onSelectModel={(model) => setCurrentModel(model)}
+          sendKeyMode={sendKeyMode}
+          onChangeSendKeyMode={(mode) => {
+            setSendKeyMode(mode);
+            localStorage.setItem("momo1_send_key", mode);
+          }}
+          ragDocsCount={mediaItems.length}
+          onOpenRagManager={() => setActiveNav("apps")}
+          apiKeys={apiKeys}
+          onChangeApiKeys={handleSaveApiKeys}
+          theme={theme}
+          onChangeTheme={setTheme}
+          userName={userName}
+          onChangeUserName={(name) => {
+            setUserName(name);
+            localStorage.setItem("momo1_user_name", name);
+            fetch("/api/settings/profile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ user_name: name, user_avatar: userAvatar, theme }),
+            }).catch(() => {});
+          }}
+          userAvatar={userAvatar}
+          onChangeUserAvatar={handleSaveUserAvatar}
+          onModelsUpdated={refreshAllLocalModels}
+          />
+        </Suspense>
+      )}
+
+      {/* 5. Media Storage Modal (Click anywhere outside to close) */}
+      {activeNav === "apps" && (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-md flex items-center justify-center z-50 p-4"
+          dir="rtl"
+          onClick={() => setActiveNav("chat")}
+        >
+          <div
+            className="glass-panel rounded-2xl w-full max-w-3xl p-6 shadow-2xl max-h-[85vh] flex flex-col border border-white/[0.1]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center mb-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <HardDrive size={20} className="text-sky-400" />
+                <h3 className="text-lg font-semibold text-zinc-100">مخزن الوسائط والملفات (Media Storage)</h3>
+              </div>
+
+              <button
+                onClick={() => setActiveNav("chat")}
+                className="text-zinc-400 hover:text-zinc-100 p-1.5 rounded-lg hover:bg-white/[0.08] transition cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-400 mb-4 shrink-0">
+              يتم حفظ جميع الصور والملفات التي ترسلها في المحادثة تلقائياً هنا لسهولة الوصول والمعاينة في أي وقت.
+            </p>
+
+            {/* Upload Zone */}
+            <div
+              onClick={() => mediaUploadInputRef.current?.click()}
+              className="border-2 border-dashed border-white/[0.12] hover:border-white/[0.25] rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer transition mb-4 shrink-0 bg-white/[0.02] hover:bg-white/[0.05]"
+            >
+              <input
+                ref={mediaUploadInputRef}
+                type="file"
+                onChange={handleMediaUpload}
+                className="hidden"
+                accept=".pdf,.docx,.txt,.md,.json,.csv,.py,.js,.html,.css,.png,.jpg,.jpeg,.webp"
+              />
+              <HardDrive size={24} className="text-zinc-300 mb-1.5" />
+              <div className="text-xs font-semibold text-zinc-200">
+                {mediaUploading ? "⏳ جاري الحفظ في Media Storage..." : "+ اضغط لرفع وحفظ أي ملف أو صورة في Media Storage"}
+              </div>
+            </div>
+
+            {/* Stored Media & Files List */}
+            <div className="flex-1 overflow-y-auto border border-white/[0.08] rounded-xl divide-y divide-white/[0.06] bg-black/30">
+              {mediaItems.length === 0 ? (
+                <div className="p-8 text-center text-xs text-zinc-500">
+                  لا توجد ملفات أو صور محفوظة بعد. أي صورة أو ملف ترسله في الشات سيُخزن هنا تلقائياً!
+                </div>
+              ) : (
+                mediaItems.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      setPreviewItem({
+                        name: item.filename,
+                        sizeKb: item.size_kb,
+                        ext: item.ext,
+                        isImage: item.is_image,
+                        dataUrl: item.is_image ? item.url : undefined,
+                        content: item.extracted_text || ""
+                      });
+                      setRightPanelOpen(true);
+                      setActiveNav("chat");
+                    }}
+                    className="p-3 flex items-center justify-between hover:bg-white/[0.05] transition text-xs cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 truncate flex-1">
+                      {item.is_image ? (
+                        <img
+                          src={resolveApiUrl(item.url)}
+                          alt={item.filename}
+                          className="w-10 h-10 rounded-lg object-cover border border-white/[0.1] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0">
+                          <FileText size={18} className="text-sky-400" />
+                        </div>
+                      )}
+                      <div className="truncate">
+                        <div className="font-semibold text-zinc-100 truncate">
+                          {item.filename}
+                        </div>
+                        <div className="text-[10.5px] text-zinc-400 flex items-center gap-2 mt-0.5 font-mono">
+                          <span>{item.ext || "FILE"}</span>
+                          <span>•</span>
+                          <span>{item.size_kb} KB</span>
+                          <span>•</span>
+                          <span>{new Date(item.created_at).toLocaleDateString("ar-EG")}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10.5px] px-2 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                        معاينة
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteMediaItem(item.id);
+                        }}
+                        className="p-1.5 text-zinc-400 hover:text-rose-400 rounded-lg hover:bg-white/[0.06] transition"
+                        title="حذف من Media Storage"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Useful Websites Hub Modal (Click anywhere outside to close) */}
+      {activeNav === "websites" && (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => setActiveNav("chat")}
+        >
+          <div
+            className="glass-panel rounded-2xl w-full max-w-5xl h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-white/[0.08]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.06] shrink-0 bg-[#1a1c21]/80 backdrop-blur-xl">
+              <div className="flex items-center gap-2.5 text-zinc-100">
+                <Globe size={20} className="text-emerald-400" />
+                <h2 className="text-base font-bold">دليل المواقع و 2,500+ API مجاني (Sites &amp; Public APIs)</h2>
+              </div>
+
+              <button
+                onClick={() => setActiveNav("chat")}
+                className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-white/[0.06] transition cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <Suspense fallback={null}>
+                <UsefulToolsHub
+                  theme={theme}
+                  lang="ar"
+                  onUsePromptInChat={(prompt) => {
+                    setActiveNav("chat");
+                    handleApplySuggestion(prompt);
+                  }}
+                />
+              </Suspense>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 bg-black/85 backdrop-blur-lg z-[60] flex flex-col items-center justify-center p-6"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="flex items-center justify-between w-full max-w-4xl mb-3 text-zinc-300">
+            <span className="text-sm font-medium truncate">{lightboxImage.name}</span>
+            <button
+              onClick={() => setLightboxImage(null)}
+              className="p-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white transition cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <img
+            src={resolveApiUrl(lightboxImage.src)}
+            alt={lightboxImage.name}
+            className="max-w-full max-h-[82vh] rounded-2xl border border-white/[0.12] shadow-2xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>
   );
 }
 
-// Interactive Code Block with Copy, Python Execution, and HTML Live Preview
+interface GeneratedSandboxFile {
+  id: number;
+  filename: string;
+  ext: string;
+  size_kb: number;
+  is_image: boolean;
+  url: string;
+}
+
+// Interactive Code Block with Sandbox Python Execution, Chart/File Downloads, and HTML Live Preview
 function CodeBlock({ language, value }: { language: string; value: string }) {
   const [copied, setCopied] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
-  const [execResult, setExecResult] = useState<{ stdout: string; stderr: string; exitCode: number; durationMs: number } | null>(null);
+  const [execResult, setExecResult] = useState<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    durationMs: number;
+    generatedFiles?: GeneratedSandboxFile[];
+  } | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
 
   const isPython = ["python", "py"].includes(language.toLowerCase());
@@ -1512,17 +2369,15 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
         body: JSON.stringify({ code: value, language })
       });
 
-
       if (res.ok) {
         const data = await res.json();
         setExecResult({
           stdout: data.stdout || "",
           stderr: data.stderr || "",
           exitCode: data.exit_code,
-          durationMs: data.duration_ms
+          durationMs: data.duration_ms,
+          generatedFiles: data.generated_files || []
         });
-
-
       }
     } catch (err: any) {
       setExecResult({
@@ -1531,24 +2386,22 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
         exitCode: 1,
         durationMs: 0
       });
-
-
     } finally {
       setIsRunning(false);
     }
   };
 
   return (
-    <div className="relative my-3 rounded-xl overflow-hidden border border-[#E8E8E8] dark:border-[#2D2D33] bg-[#F8F8F8] dark:bg-[#1A1A1E]">
+    <div className="relative my-3 rounded-xl overflow-hidden border border-white/[0.08] bg-canvas-surface/90">
       {/* Code Header Bar */}
-      <div className="flex justify-between items-center px-3.5 py-1.5 text-xs text-[#8E8E93] bg-black/[0.03] dark:bg-white/[0.03] border-b border-[#E8E8E8] dark:border-[#2D2D33]">
+      <div className="flex justify-between items-center px-3.5 py-1.5 text-xs text-zinc-400 bg-white/[0.02] border-b border-white/[0.06]">
         <div className="flex items-center gap-2">
-          <span className="font-mono">{language}</span>
+          <span className="font-mono text-zinc-300">{language}</span>
           {isPython && (
             <button
               onClick={handleRunCode}
               disabled={isRunning}
-              className="flex items-center gap-1 text-[11px] bg-[#10B981]/10 text-[#10B981] hover:bg-[#10B981]/20 px-2 py-0.5 rounded font-semibold transition"
+              className="flex items-center gap-1 text-[11px] bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 px-2 py-0.5 rounded font-semibold transition cursor-pointer"
               title="تشغيل الكود محلياً فوراً"
             >
               <Play size={11} fill="currentColor" />
@@ -1558,7 +2411,7 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
           {isHtml && (
             <button
               onClick={() => setPreviewMode(!previewMode)}
-              className="flex items-center gap-1 text-[11px] bg-[#3B82F6]/10 text-[#3B82F6] hover:bg-[#3B82F6]/20 px-2 py-0.5 rounded font-semibold transition"
+              className="flex items-center gap-1 text-[11px] bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 px-2 py-0.5 rounded font-semibold transition cursor-pointer"
               title="معاينة الواجهة"
             >
               <Eye size={11} />
@@ -1569,16 +2422,16 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
 
         <button
           onClick={handleCopy}
-          className="flex items-center gap-1 hover:text-[#1A1A1A] dark:hover:text-[#F4F4F5] transition"
+          className="flex items-center gap-1 text-zinc-400 hover:text-white transition cursor-pointer"
         >
-          {copied ? <Check size={12} className="text-[#10B981]" /> : <Copy size={12} />}
+          {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
           <span>{copied ? "Copied!" : "Copy"}</span>
         </button>
       </div>
 
       {/* Code Body or Live Preview */}
       {previewMode && isHtml ? (
-        <div className="p-3 bg-white dark:bg-black min-h-[160px]">
+        <div className="p-3 bg-white min-h-[160px]">
           <iframe
             srcDoc={value}
             title="HTML Preview"
@@ -1587,15 +2440,15 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
           />
         </div>
       ) : (
-        <pre className="p-3.5 overflow-x-auto text-[13.5px] font-mono leading-relaxed">
+        <pre className="p-3.5 overflow-x-auto text-[13.5px] font-mono leading-relaxed text-zinc-200">
           <code>{value}</code>
         </pre>
       )}
 
       {/* Code Execution Terminal Output */}
       {execResult && (
-        <div className="border-t border-[#E8E8E8] dark:border-[#2D2D33] bg-[#0F172A] text-[#F8FAFC] p-3 text-xs font-mono">
-          <div className="flex items-center justify-between text-[#94A3B8] pb-1.5 border-b border-[#334155] mb-1.5 text-[10.5px]">
+        <div className="border-t border-white/[0.08] bg-[#0A0D14] text-zinc-200 p-3 text-xs font-mono">
+          <div className="flex items-center justify-between text-zinc-400 pb-1.5 border-b border-white/[0.06] mb-1.5 text-[10.5px]">
             <span>مخرجات التشغيل ({execResult.durationMs}ms)</span>
             <span className={execResult.exitCode === 0 ? "text-emerald-400" : "text-rose-400"}>
               {execResult.exitCode === 0 ? "اكتمل بنجاح (Exit 0)" : `خطأ (Exit ${execResult.exitCode})`}
@@ -1604,6 +2457,33 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
           {execResult.stdout && <pre className="whitespace-pre-wrap">{execResult.stdout}</pre>}
           {execResult.stderr && (
             <pre className="text-rose-400 whitespace-pre-wrap mt-1">{execResult.stderr}</pre>
+          )}
+          {execResult.generatedFiles && execResult.generatedFiles.length > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-white/[0.08] space-y-2.5">
+              <div className="text-[11px] font-semibold text-emerald-400">
+                📦 ملفات ومخرجات Sandbox الجاهزة للتحميل والمعاينة:
+              </div>
+              {execResult.generatedFiles.map((gf) => (
+                <div key={gf.id} className="space-y-1.5">
+                  {gf.is_image && (
+                    <img
+                      src={gf.url}
+                      alt={gf.filename}
+                      className="max-h-72 rounded-xl border border-white/[0.1] bg-black/40 object-contain"
+                    />
+                  )}
+                  <a
+                    href={gf.url}
+                    download={gf.filename}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.12] text-zinc-100 text-xs transition"
+                  >
+                    <Download size={13} className="text-sky-400" />
+                    <span>{gf.filename}</span>
+                    <span className="text-[10px] text-zinc-400">({gf.size_kb} KB)</span>
+                  </a>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}
