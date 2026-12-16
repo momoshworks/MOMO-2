@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ApiKeysConfig } from "./components/SettingsModal";
 import { DotPattern } from "@/components/ui/dot-pattern";
-import { NavBar, type NavItem } from "@/components/ui/tubelight-navbar";
+import { TiltedDock, type DockItem } from "@/components/ui/tilted-dock";
 import { resolveApiUrl } from "@/lib/utils";
 
 const UsefulToolsHub = lazy(() =>
@@ -1209,7 +1209,7 @@ export default function App() {
   const todayChats = chatList.filter((c) => now - c.timestamp < oneDay);
   const previousChats = chatList.filter((c) => now - c.timestamp >= oneDay);
 
-  const navItems: NavItem[] = [
+  const navItems: DockItem[] = [
     {
       name: "جديد",
       url: "#new",
@@ -1406,7 +1406,7 @@ export default function App() {
           <header className="w-full h-14 px-4 pt-2 flex items-center justify-between gap-2 shrink-0 z-30 relative">
             <div className="w-8 shrink-0 hidden sm:block" />
             <div className="flex-1 flex justify-center min-w-0">
-              <NavBar inline items={navItems} activeItem={activeNavLabel} />
+              <TiltedDock inline items={navItems} activeItem={activeNavLabel} />
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {messages.length > 0 && (
