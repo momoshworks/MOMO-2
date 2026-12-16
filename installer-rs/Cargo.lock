@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "momo2-setup"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "zip",
 ]

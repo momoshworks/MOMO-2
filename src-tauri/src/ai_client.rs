@@ -84,6 +84,7 @@ pub fn normalize_to_free_or_local_model(raw: &str) -> Cow<'_, str> {
         || lower.starts_with("lmstudio:")
         || lower.starts_with("gguf:")
         || lower.starts_with("free:")
+        || lower.starts_with("opencode:")
         || lower.starts_with("openai:")
         || lower.starts_with("gemini:")
         || lower.starts_with("groq:")
@@ -244,6 +245,85 @@ async fn call_openai_compatible(
     Ok(data)
 }
 
+async fn call_opencode_cli(model_id: &str, messages: &[ChatMessage]) -> Result<Value, String> {
+    let oc_dir = std::env::temp_dir().join("momo2_oc_chat");
+    let _ = tokio::fs::create_dir_all(&oc_dir).await;
+
+    let mut prompt_parts: Vec<String> = Vec::new();
+    let start_idx = messages.len().saturating_sub(8);
+    for m in &messages[start_idx..] {
+        let role_label = match m.role.as_str() {
+            "system" => "System",
+            "assistant" => "Assistant",
+            _ => "User",
+        };
+        let content = m.content.trim();
+        if !content.is_empty() {
+            prompt_parts.push(format!("{role_label}: {content}"));
+        }
+    }
+    let prompt = if prompt_parts.len() == 1 && messages.last().map(|m| m.role == "user").unwrap_or(false) {
+        messages.last().map(|m| m.content.trim().to_string()).unwrap_or_default()
+    } else {
+        format!("{}\nAssistant:", prompt_parts.join("\n"))
+    };
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        hidden_tokio_cmd("cmd")
+            .args([
+                "/C",
+                "opencode",
+                "run",
+                &prompt,
+                "-m",
+                model_id,
+                "--standalone",
+                "--format",
+                "json",
+            ])
+            .current_dir(&oc_dir)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| "انتهت مهلة OpenCode CLI (60 ثانية)".to_string())?
+    .map_err(|e| format!("تعذر تشغيل OpenCode CLI: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut text_parts: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if val.get("type").and_then(|v| v.as_str()) == Some("text") {
+                if let Some(t) = val.pointer("/part/text").and_then(|v| v.as_str()) {
+                    text_parts.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    let combined = text_parts.join("").trim().to_string();
+    if !combined.is_empty() {
+        return Ok(json!({
+            "choices": [{ "message": { "role": "assistant", "content": combined } }]
+        }));
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        return Err(if stderr.is_empty() {
+            format!("OpenCode CLI exited with {}", output.status)
+        } else {
+            stderr.chars().take(240).collect()
+        });
+    }
+    Err("OpenCode CLI لم يرجع نصاً".to_string())
+}
+
 fn parse_retry_after_secs(err: &str) -> Option<u64> {
     let lower = err.to_ascii_lowercase();
     let idx = lower.find("retry after ")?;
@@ -293,6 +373,20 @@ async fn call_free_keyless_with_failover(
     keys: &ProviderKeys,
 ) -> Result<Value, String> {
     let pref = preferred.trim_start_matches("free:").trim();
+
+    // 1. Try installed OpenCode CLI first when using free:auto (fast, zero 45s IP limit)
+    if pref.is_empty() || pref == "auto" {
+        for oc_model in [
+            "opencode/mimo-v2.6-flash-free",
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/big-pickle",
+        ] {
+            if let Ok(data) = call_opencode_cli(oc_model, messages).await {
+                return Ok(data);
+            }
+        }
+    }
+
     let mut candidates: Vec<&str> = Vec::new();
     if !pref.is_empty() && pref != "auto" && matches!(pref, "openai" | "openai-fast") {
         candidates.push(pref);
@@ -440,6 +534,10 @@ pub async fn complete_single_provider(
     keys: &ProviderKeys,
     _tools: Option<&[Value]>,
 ) -> Result<Value, String> {
+    if let Some(real_model) = model.strip_prefix("opencode:") {
+        return call_opencode_cli(real_model, messages).await;
+    }
+
     if model.starts_with("free:") {
         return call_free_keyless_with_failover(
             client,

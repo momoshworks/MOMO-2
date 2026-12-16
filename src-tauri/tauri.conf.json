@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicepkg/tauri-schema/main/tauri-v2.schema.json",
   "productName": "MOMO 2",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "identifier": "com.momo2.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
