@@ -1037,8 +1037,13 @@ async fn dispatch_request(
                 .await
                 .map_err(|e| MomoError::Internal(format!("تعذر حفظ المثبت: {e}")))?;
 
-            Command::new(&installer_path)
-                .spawn()
+            let mut cmd = Command::new(&installer_path);
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    cmd.arg("--update-dir").arg(dir);
+                }
+            }
+            cmd.spawn()
                 .map_err(|e| MomoError::Internal(format!("تعذر تشغيل المثبت: {e}")))?;
 
             Ok(json_resp(

@@ -2,7 +2,6 @@
 
 import {
   Notification03Icon,
-  Search01Icon,
   Sun03Icon,
   Moon02Icon,
   UserEdit01Icon,
@@ -42,11 +41,12 @@ export interface BottomMenuProps {
   className?: string;
 }
 
-type MenuView = "default" | "home" | "search" | "notifications" | "opencode" | "profile" | "theme";
+type MenuView = "default" | "home" | "history" | "websites" | "notifications" | "opencode" | "profile" | "theme";
 
 const MAIN_NAV: { icon: any; name: Exclude<MenuView, "default">; title: string }[] = [
   { icon: PlusSignIcon, name: "home", title: "إجراء سريع" },
-  { icon: Search01Icon, name: "search", title: "الأدوات والبحث" },
+  { icon: AutoConversationsIcon, name: "history", title: "الشاتات القديمة" },
+  { icon: Globe02Icon, name: "websites", title: "المواقع" },
   { icon: SourceCodeIcon, name: "opencode", title: "OpenCode CLI" },
   { icon: Notification03Icon, name: "notifications", title: "السجل والملفات" },
   { icon: UserEdit01Icon, name: "profile", title: "الملف والإعدادات" },
@@ -75,7 +75,6 @@ export function BottomMenu({
   const [elementRef] = useMeasure();
   const [hiddenRef, hiddenBounds] = useMeasure();
   const [view, setView] = useState<MenuView>("default");
-  const [quickQuery, setQuickQuery] = useState("");
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -126,44 +125,6 @@ export function BottomMenu({
                 <span>التقاط الشاشة</span>
               </button>
             )}
-          </div>
-        );
-
-      case "search":
-        return (
-          <div className="space-y-2 min-w-[270px] p-[8px] py-1" dir="rtl">
-            <div className="relative">
-              <HugeiconsIcon
-                icon={Search01Icon}
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
-              />
-              <input
-                type="text"
-                value={quickQuery}
-                onChange={(e) => setQuickQuery(e.target.value)}
-                placeholder="OpenCode / المواقع..."
-                className="w-full pl-9 pr-3 py-[6px] text-[13px] text-neutral-900 dark:text-white bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.1] dark:border-white/[0.12] rounded-[12px] focus:outline-none font-arabic"
-              />
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => { setView("default"); onOpenCode(); }}
-                className={`${sharedHover} flex-1 flex items-center justify-center gap-1.5 bg-black/[0.04] dark:bg-white/[0.06]`}
-              >
-                <HugeiconsIcon icon={SourceCodeIcon} size={14} strokeWidth={2} />
-                <span>OpenCode</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setView("default"); onOpenWebsites(); }}
-                className={`${sharedHover} flex-1 flex items-center justify-center gap-1.5 bg-black/[0.04] dark:bg-white/[0.06]`}
-              >
-                <HugeiconsIcon icon={Globe02Icon} size={14} strokeWidth={2} />
-                <span>المواقع</span>
-              </button>
-            </div>
           </div>
         );
 
@@ -250,7 +211,7 @@ export function BottomMenu({
       default:
         return null;
     }
-  }, [view, theme, chatsCount, mediaCount, userName, quickQuery]);
+  }, [view, theme, chatsCount, mediaCount, userName]);
 
   const isDown = direction === "down";
 
@@ -369,6 +330,12 @@ export function BottomMenu({
                 } else if (name === "opencode") {
                   setView("default");
                   onOpenCode();
+                } else if (name === "history") {
+                  setView("default");
+                  onToggleHistory();
+                } else if (name === "websites") {
+                  setView("default");
+                  onOpenWebsites();
                 } else {
                   setView(view === name ? "default" : name);
                 }

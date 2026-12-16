@@ -234,13 +234,22 @@ export default function App() {
     if (!updateStatus?.download_url) return;
     setInstallingUpdate(true);
     try {
-      await fetch("/api/system/install_update", {
+      const res = await fetch("/api/system/install_update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ download_url: updateStatus.download_url }),
       });
-    } catch {}
-    finally {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        setUpdateStatus((prev) =>
+          prev ? { ...prev, error: data?.error || "فشل تثبيت التحديث" } : prev
+        );
+      }
+    } catch (e: any) {
+      setUpdateStatus((prev) =>
+        prev ? { ...prev, error: e?.message || "فشل تنزيل التحديث" } : prev
+      );
+    } finally {
       setInstallingUpdate(false);
     }
   };
