@@ -347,7 +347,80 @@ async fn probe_lm_studio(client: &reqwest::Client) -> (bool, Vec<DiscoveredModel
 }
 
 fn verified_keyless_free_models() -> Vec<DiscoveredModel> {
-    Vec::new()
+    vec![
+        DiscoveredModel {
+            id: "free:auto".to_string(),
+            name: "Auto Keyless (تبديل تلقائي مجاني)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Auto Free • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+        DiscoveredModel {
+            id: "free:openai".to_string(),
+            name: "GPT-4o Mini (Free Keyless)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Free • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+        DiscoveredModel {
+            id: "free:qwen-coder".to_string(),
+            name: "Qwen 2.5 Coder 32B (Free Keyless)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Code • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+        DiscoveredModel {
+            id: "free:deepseek".to_string(),
+            name: "DeepSeek R1 / V3 (Free Keyless)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Reasoning • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+        DiscoveredModel {
+            id: "free:mistral".to_string(),
+            name: "Mistral Small (Free Keyless)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Fast • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+        DiscoveredModel {
+            id: "free:llama".to_string(),
+            name: "Llama 3.3 70B (Free Keyless)".to_string(),
+            provider: "free_cloud".to_string(),
+            badge: "Free • No Key".to_string(),
+            offline: false,
+            requires_key: false,
+            capability: "chat".to_string(),
+            path: None,
+            size_bytes: None,
+            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -356,7 +429,8 @@ mod tests {
 
     #[test]
     fn test_only_offline_models_present() {
-        let online = verified_keyless_free_models();
-        assert!(online.is_empty(), "Expected zero online models");
+        let free = verified_keyless_free_models();
+        assert!(!free.is_empty(), "Expected free keyless models");
+        assert!(free.iter().all(|m| !m.requires_key), "Free models must not require keys");
     }
 }

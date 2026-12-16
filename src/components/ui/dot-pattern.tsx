@@ -10,6 +10,7 @@ interface DotPatternProps {
   cx?: any;
   cy?: any;
   cr?: any;
+  glow?: boolean;
   className?: string;
   [key: string]: any;
 }
@@ -22,6 +23,7 @@ function DotPattern({
   cx = 1,
   cy = 1,
   cr = 1,
+  glow = true,
   className,
   ...props
 }: DotPatternProps) {
@@ -32,6 +34,7 @@ function DotPattern({
       aria-hidden="true"
       className={cn(
         "pointer-events-none absolute inset-0 h-full w-full fill-neutral-400/80",
+        glow && "animate-dot-breathe",
         className,
       )}
       {...props}

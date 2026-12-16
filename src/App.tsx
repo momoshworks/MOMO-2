@@ -295,6 +295,7 @@ export default function App() {
   const [localGgufModels, setLocalGgufModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
   const [ollamaModels, setOllamaModels] = useState<{ id: string; name: string; badge?: string; thinking?: boolean }[]>([]);
   const [localServerModels, setLocalServerModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
+  const [apiKeyModels, setApiKeyModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
   const [freeCloudModels, setFreeCloudModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKeysConfig>(() => {
@@ -439,12 +440,15 @@ export default function App() {
         const locals = Array.isArray(d.local) ? d.local : [];
         const ollamList = Array.isArray(d.ollama) ? d.ollama : [];
         const lsList = Array.isArray(d.local_servers) ? d.local_servers : [];
+        const freeList = Array.isArray(d.free_cloud) ? d.free_cloud : [];
+        const apiList = Array.isArray(d.cloud) ? d.cloud : [];
         setLocalGgufModels(locals);
         setOllamaModels(ollamList);
         setLocalServerModels(lsList);
-        if (Array.isArray(d.free_cloud) && d.free_cloud.length > 0) setFreeCloudModels(d.free_cloud);
-        const allIds = [...ollamList, ...lsList, ...locals].map((m: any) => m.id);
-        setCurrentModel((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] || ""));
+        setFreeCloudModels(freeList);
+        setApiKeyModels(apiList);
+        const allIds = [...ollamList, ...lsList, ...locals, ...apiList, ...freeList].map((m: any) => m.id);
+        setCurrentModel((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] || "free:auto"));
       }
     } catch {}
     finally {
@@ -1454,7 +1458,7 @@ export default function App() {
                     </button>
                   </div>
                   <div className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">
-                    Current: v{updateStatus?.current_version || "2.0.1"}
+                    Current: v{updateStatus?.current_version || "2.1.0"}
                     {updateStatus?.latest_version ? ` • Latest: v${updateStatus.latest_version}` : ""}
                   </div>
                   {updateStatus?.has_update ? (
@@ -1622,6 +1626,18 @@ export default function App() {
                                         >
                                           {children}
                                         </a>
+                                      );
+                                    },
+                                    img({ src, alt, ...props }: any) {
+                                      const resolved = resolveApiUrl(src);
+                                      return (
+                                        <img
+                                          src={resolved}
+                                          alt={alt || "Image"}
+                                          onClick={() => resolved && setLightboxImage({ src: resolved, name: alt || "Image" })}
+                                          className="my-2 max-h-72 rounded-xl border border-white/[0.12] object-contain cursor-zoom-in hover:opacity-95 transition"
+                                          {...props}
+                                        />
                                       );
                                     },
                                     code({ node, className, children, ...props }: any) {
@@ -1835,6 +1851,46 @@ export default function App() {
                             <span>ربط/تحديث</span>
                           </button>
                         </div>
+                        {freeCloudModels.length > 0 && (
+                          <>
+                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
+                              Free Keyless Cloud ({freeCloudModels.length})
+                            </div>
+                            {freeCloudModels.map((fm) => (
+                              <div
+                                key={fm.id}
+                                onClick={() => { setCurrentModel(fm.id); setModelDropdownOpen(false); }}
+                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === fm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                              >
+                                <span className="truncate">{fm.name}</span>
+                                <span className="text-[10px] text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded-full font-mono shrink-0">
+                                  {fm.badge || "Free"}
+                                </span>
+                              </div>
+                            ))}
+                          </>
+                        )}
+
+                        {apiKeyModels.length > 0 && (
+                          <>
+                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
+                              Online API Keys ({apiKeyModels.length})
+                            </div>
+                            {apiKeyModels.map((am) => (
+                              <div
+                                key={am.id}
+                                onClick={() => { setCurrentModel(am.id); setModelDropdownOpen(false); }}
+                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === am.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
+                              >
+                                <span className="truncate">{am.name}</span>
+                                <span className="text-[10px] text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded-full font-mono shrink-0">
+                                  {am.badge || "API Key"}
+                                </span>
+                              </div>
+                            ))}
+                          </>
+                        )}
+
                         {localGgufModels.length === 0 && ollamaModels.length === 0 && localServerModels.length === 0 && (
                           <button
                             type="button"

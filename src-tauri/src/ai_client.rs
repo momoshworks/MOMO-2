@@ -26,7 +26,13 @@ fn hidden_tokio_cmd(program: &str) -> Command {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ProviderKeys;
+pub struct ProviderKeys {
+    pub openai: String,
+    pub gemini: String,
+    pub groq: String,
+    pub openrouter: String,
+    pub anthropic: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -66,17 +72,23 @@ impl CircuitBreakerMap {
     }
 }
 
-/// Normalizes model IDs so ONLY 100% Offline Local models discovered on the PC are permitted.
+/// Normalizes model IDs across Offline Local, Free Keyless Cloud, and User API-Key Online providers.
 pub fn normalize_to_free_or_local_model(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Cow::Borrowed("");
+        return Cow::Borrowed("free:auto");
     }
     let lower = trimmed.to_ascii_lowercase();
     let allowed = lower.starts_with("ollama:")
         || lower.starts_with("local_server:")
         || lower.starts_with("lmstudio:")
-        || lower.starts_with("gguf:");
+        || lower.starts_with("gguf:")
+        || lower.starts_with("free:")
+        || lower.starts_with("openai:")
+        || lower.starts_with("gemini:")
+        || lower.starts_with("groq:")
+        || lower.starts_with("openrouter:")
+        || lower.starts_with("anthropic:");
     if allowed {
         Cow::Borrowed(trimmed)
     } else {
@@ -191,19 +203,232 @@ print(json.dumps({"content": res["choices"][0]["message"]["content"]}, ensure_as
         .to_string())
 }
 
-/// Performs a single non-streaming completion against 100% Offline Local providers.
+async fn call_openai_compatible(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    messages: &[ChatMessage],
+    extra_headers: &[(&str, &str)],
+) -> Result<Value, String> {
+    let mut req = client
+        .post(url)
+        .json(&json!({
+            "model": model,
+            "messages": messages,
+            "stream": false
+        }))
+        .timeout(Duration::from_secs(45));
+    if let Some(key) = api_key {
+        if !key.trim().is_empty() {
+            req = req.bearer_auth(key.trim());
+        }
+    }
+    for (k, v) in extra_headers {
+        req = req.header(*k, *v);
+    }
+    let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {}", txt.chars().take(200).collect::<String>()));
+    }
+    let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let content = data
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if content.trim().is_empty() {
+        return Err("Empty response from provider".to_string());
+    }
+    Ok(data)
+}
+
+async fn call_free_keyless_with_failover(
+    client: &reqwest::Client,
+    breakers: &CircuitBreakerMap,
+    preferred: &str,
+    messages: &[ChatMessage],
+) -> Result<Value, String> {
+    let all_free = ["openai", "qwen-coder", "mistral", "deepseek", "llama"];
+    let mut order: Vec<&str> = Vec::with_capacity(all_free.len());
+    let pref = preferred.trim_start_matches("free:").trim();
+    if !pref.is_empty() && pref != "auto" {
+        order.push(pref);
+    }
+    for m in all_free {
+        if !order.contains(&m) {
+            order.push(m);
+        }
+    }
+
+    let mut last_err = String::from("All free keyless providers failed");
+    for model_name in order {
+        let key = format!("free:{model_name}");
+        if breakers.is_open(&key) {
+            continue;
+        }
+        match call_openai_compatible(
+            client,
+            "https://text.pollinations.ai/openai",
+            None,
+            model_name,
+            messages,
+            &[],
+        )
+        .await
+        {
+            Ok(data) => {
+                breakers.reset(&key);
+                return Ok(data);
+            }
+            Err(e) => {
+                breakers.trip(&key, Duration::from_secs(30));
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Performs a single completion against Local, Free Keyless, or User API-Key Online providers.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_single_provider(
-    _client: &reqwest::Client,
+    client: &reqwest::Client,
     local_client: &reqwest::Client,
-    _breakers: &CircuitBreakerMap,
+    breakers: &CircuitBreakerMap,
     base_dir: &Path,
     model: &str,
     messages: &[ChatMessage],
     ollama_url: &str,
-    _keys: &ProviderKeys,
+    keys: &ProviderKeys,
     _tools: Option<&[Value]>,
 ) -> Result<Value, String> {
+    if model.starts_with("free:") {
+        return call_free_keyless_with_failover(client, breakers, model, messages).await;
+    }
+
+    if let Some(real_model) = model.strip_prefix("openai:") {
+        if keys.openai.trim().is_empty() {
+            return Err("يرجى إضافة مفتاح OpenAI API في الإعدادات".to_string());
+        }
+        return call_openai_compatible(
+            client,
+            "https://api.openai.com/v1/chat/completions",
+            Some(&keys.openai),
+            real_model,
+            messages,
+            &[],
+        )
+        .await;
+    }
+
+    if let Some(real_model) = model.strip_prefix("groq:") {
+        if keys.groq.trim().is_empty() {
+            return Err("يرجى إضافة مفتاح Groq API في الإعدادات".to_string());
+        }
+        return call_openai_compatible(
+            client,
+            "https://api.groq.com/openai/v1/chat/completions",
+            Some(&keys.groq),
+            real_model,
+            messages,
+            &[],
+        )
+        .await;
+    }
+
+    if let Some(real_model) = model.strip_prefix("openrouter:") {
+        if keys.openrouter.trim().is_empty() {
+            return Err("يرجى إضافة مفتاح OpenRouter API في الإعدادات".to_string());
+        }
+        return call_openai_compatible(
+            client,
+            "https://openrouter.ai/api/v1/chat/completions",
+            Some(&keys.openrouter),
+            real_model,
+            messages,
+            &[("HTTP-Referer", "https://github.com/momoshworks/MOMO-2"), ("X-Title", "MOMO 2")],
+        )
+        .await;
+    }
+
+    if let Some(real_model) = model.strip_prefix("gemini:") {
+        if keys.gemini.trim().is_empty() {
+            return Err("يرجى إضافة مفتاح Google Gemini API في الإعدادات".to_string());
+        }
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{real_model}:generateContent?key={}",
+            keys.gemini.trim()
+        );
+        let contents: Vec<Value> = messages
+            .iter()
+            .map(|m| {
+                json!({
+                    "role": if m.role == "assistant" { "model" } else { "user" },
+                    "parts": [{ "text": m.content }]
+                })
+            })
+            .collect();
+        let resp = client
+            .post(&url)
+            .json(&json!({ "contents": contents }))
+            .timeout(Duration::from_secs(45))
+            .send()
+            .await
+            .map_err(|e| format!("Gemini error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Gemini HTTP {}", resp.status()));
+        }
+        let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let text = raw
+            .pointer("/candidates/0/content/parts/0/text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }));
+    }
+
+    if let Some(real_model) = model.strip_prefix("anthropic:") {
+        if keys.anthropic.trim().is_empty() {
+            return Err("يرجى إضافة مفتاح Anthropic API في الإعدادات".to_string());
+        }
+        let sys_msg: String = messages
+            .iter()
+            .filter(|m| m.role == "system")
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let non_sys: Vec<Value> = messages
+            .iter()
+            .filter(|m| m.role != "system")
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        let resp = client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", keys.anthropic.trim())
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": real_model,
+                "max_tokens": 2048,
+                "system": sys_msg,
+                "messages": non_sys
+            }))
+            .timeout(Duration::from_secs(45))
+            .send()
+            .await
+            .map_err(|e| format!("Anthropic error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Anthropic HTTP {}", resp.status()));
+        }
+        let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let text = raw
+            .pointer("/content/0/text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        return Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }));
+    }
     if model.starts_with("ollama:") {
         let real_model = model.split_once(':').map(|(_, r)| r).unwrap_or("");
         let url = format!("{}/api/chat", ollama_url.trim_end_matches('/'));

@@ -1,0 +1,27 @@
+;Auto-generated Diamond Directive File. Can be deleted without harm.
+.Set CabinetNameTemplate=D:\AntiyGravity\projects\MOMO1-Rust-React\~MOMO-2-Setup.CAB
+.Set CompressionType=LZX
+.Set CompressionLevel=7
+.Set InfFileName=D:\AntiyGravity\projects\MOMO1-Rust-React\~MOMO-2-Setup_LAYOUT.INF
+.Set RptFileName=D:\AntiyGravity\projects\MOMO1-Rust-React\~MOMO-2-Setup.RPT
+.Set MaxDiskSize=CDROM
+.Set ReservePerCabinetSize=0
+.Set InfCabinetLineFormat=*cab#*=Application Source Media,*cabfile*,0
+.Set Compress=on
+.Set CompressionMemory=21
+.Set DiskDirectoryTemplate=
+.Set Cabinet=ON
+.Set MaxCabinetSize=999999999
+.Set InfDiskHeader=
+.Set InfDiskLineFormat=
+.Set InfCabinetHeader=[SourceDisksNames]
+.Set InfFileHeader=
+.Set InfFileHeader1=[SourceDisksFiles]
+.Set InfFileLineFormat=*file*=*cab#*,,*size*,*csum*
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\momo2.exe"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\WebView2Loader.dll"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\README.txt"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\Start MOMO 2.bat"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\icon.ico"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\install.ps1"
+"D:\AntiyGravity\projects\MOMO1-Rust-React\installer-staging\uninstall.bat"

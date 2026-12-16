@@ -139,6 +139,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pullingModel, setPullingModel] = useState(false);
   const [pullStatusMsg, setPullStatusMsg] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState(userName);
+  const [tabSearch, setTabSearch] = useState("");
+  const [hwInfo, setHwInfo] = useState<{
+    hardware?: { ram_gb?: number; cpu?: string; cores?: number; gpu?: string };
+    tier?: string;
+    models_dir?: string;
+    recommendations?: { name: string; ollama_tag: string; size: string; reason: string; download_url: string }[];
+  } | null>(null);
+  const [keysSavedMsg, setKeysSavedMsg] = useState<string | null>(null);
+
+  const loadHardwareAdvisor = () => {
+    fetch("/api/system/hardware_recommend")
+      .then((r) => r.json())
+      .then((d) => setHwInfo(d))
+      .catch(() => {});
+  };
+
+  const openModelsFolder = () => {
+    fetch("/api/system/open_models_folder", { method: "POST" }).catch(() => {});
+  };
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
@@ -265,6 +284,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     if (activeTab === "models" || activeTab === "apikeys") {
       loadModelsNow();
+      loadHardwareAdvisor();
     }
   }, [activeTab]);
 
@@ -338,30 +358,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl h-[85vh] rounded-2xl glass-panel flex overflow-hidden border border-black/[0.12] dark:border-white/[0.14]"
+        className="w-full max-w-5xl h-[86vh] rounded-2xl flex overflow-hidden border border-black/[0.12] dark:border-white/[0.1] bg-white dark:bg-[#0e0e11] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Navigation Sidebar */}
-        <aside className="w-56 md:w-60 shrink-0 border-r border-black/[0.08] dark:border-white/[0.08] bg-neutral-100/80 dark:bg-neutral-950/90 backdrop-blur-2xl flex flex-col justify-between p-4">
-          <div>
-            <div className="text-[11px] font-medium text-zinc-500 px-3 mb-2 tracking-wide">
-              Settings
+        {/* Left Navigation Sidebar (Antigravity Style) */}
+        <aside className="w-56 md:w-60 shrink-0 border-r border-black/[0.08] dark:border-white/[0.08] bg-[#f4f4f7] dark:bg-[#141418] flex flex-col justify-between p-3.5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-2">
+              <span className="text-xs font-semibold text-neutral-900 dark:text-zinc-100 tracking-tight">
+                Antigravity Settings
+              </span>
+              <span className="text-[10px] font-mono text-neutral-500 dark:text-zinc-500">MOMO 2</span>
+            </div>
+            <div className="relative">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
+              <input
+                type="text"
+                value={tabSearch}
+                onChange={(e) => setTabSearch(e.target.value)}
+                placeholder="Search settings..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.08] dark:border-white/[0.08] text-xs text-neutral-800 dark:text-zinc-200 outline-none"
+              />
             </div>
             <nav className="space-y-0.5">
-              {TAB_ITEMS.map((tab) => {
+              {TAB_ITEMS.filter(
+                (t) =>
+                  !tabSearch.trim() ||
+                  t.label.toLowerCase().includes(tabSearch.toLowerCase()) ||
+                  t.labelAr.includes(tabSearch),
+              ).map((tab) => {
                 const isActive = activeTab === tab.id;
                 return (
                   <button
                     key={tab.id}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-all cursor-pointer ${
                       isActive
-                        ? "bg-white/[0.1] text-white font-medium shadow-xs"
-                        : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]"
+                        ? "bg-black/[0.08] dark:bg-white/[0.11] text-neutral-900 dark:text-white font-medium"
+                        : "text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
                     }`}
                   >
                     <span>{tab.label}</span>
-                    <span className="text-[11px] text-zinc-500 font-arabic">{tab.labelAr}</span>
+                    <span className="text-[10.5px] text-neutral-400 dark:text-zinc-500 font-arabic">{tab.labelAr}</span>
                   </button>
                 );
               })}
@@ -390,8 +428,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </aside>
 
-        {/* Right Main Content Pane */}
-        <section className="flex-1 flex flex-col overflow-hidden bg-white/95 dark:bg-[#09090b]/95 relative">
+        {/* Right Main Content Pane (Antigravity Style) */}
+        <section className="flex-1 flex flex-col overflow-hidden bg-white dark:bg-[#0d0d10] relative">
           {/* Header */}
           <div className="px-8 pt-7 pb-4 flex items-start justify-between shrink-0">
             <div>
@@ -560,6 +598,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* TAB: MODELS (OFFLINE GGUF + OLLAMA / LM STUDIO + FREE KEYLESS CLOUD) */}
             {activeTab === "models" && (
               <div className="space-y-6">
+                {/* 0. Hardware-Based Model Recommendations & Dedicated models/ Folder */}
+                <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.025] p-4 space-y-3" dir="rtl">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold text-neutral-900 dark:text-zinc-100 font-arabic flex items-center gap-1.5">
+                        <Cpu size={14} className="text-sky-400" />
+                        <span>اقتراح الموديلات حسب هاردوير جهازك</span>
+                      </h3>
+                      {hwInfo?.hardware && (
+                        <p className="text-[11px] text-neutral-500 dark:text-zinc-400 font-mono mt-0.5" dir="ltr">
+                          RAM: {hwInfo.hardware.ram_gb} GB • {hwInfo.hardware.cores} Threads • {hwInfo.hardware.gpu || "GPU"}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openModelsFolder}
+                      className="px-3 py-1.5 rounded-lg bg-neutral-900 text-white dark:bg-white dark:text-black text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer font-arabic"
+                    >
+                      <HardDrive size={12} />
+                      <span>فتح مجلد الموديلات (models/)</span>
+                    </button>
+                  </div>
+                  {hwInfo?.tier && (
+                    <div className="text-[11px] text-emerald-500 dark:text-emerald-400 font-arabic font-medium">
+                      التصنيف المناسب لجهازك: {hwInfo.tier}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {(hwInfo?.recommendations || []).map((rec) => (
+                      <div
+                        key={rec.name}
+                        className="p-3 rounded-lg border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.02] dark:bg-black/30 flex flex-col justify-between gap-2"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold font-mono text-neutral-900 dark:text-zinc-100 truncate" dir="ltr">
+                              {rec.name}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 font-mono shrink-0">
+                              {rec.size}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-zinc-400 mt-1 font-arabic">{rec.reason}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => openExternal(rec.download_url)}
+                            className="px-2.5 py-1 rounded-md border border-black/[0.1] dark:border-white/[0.12] text-[10.5px] flex items-center gap-1 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] font-arabic"
+                          >
+                            <ExternalLink size={11} />
+                            <span>تنزيل GGUF</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePullOllamaModel(rec.ollama_tag)}
+                            disabled={pullingModel}
+                            className="px-2.5 py-1 rounded-md bg-emerald-600/90 hover:bg-emerald-500 text-white text-[10.5px] flex items-center gap-1 cursor-pointer disabled:opacity-50 font-arabic"
+                          >
+                            <Download size={11} />
+                            <span>سحب عبر Ollama</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[10.5px] text-neutral-500 dark:text-zinc-500 font-arabic">
+                    ضع أي ملف <code dir="ltr">.gguf</code> داخل مجلد <code dir="ltr">{hwInfo?.models_dir || "models/"}</code> وسيتم اكتشافه وتشغيله تلقائياً.
+                  </p>
+                </div>
+
                 {/* 1. Auto-Discovered PC Models (Ollama, LM Studio & Local GGUF) */}
                 <div>
                   <div className="flex items-center justify-between mb-2.5">
@@ -792,40 +902,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 </div>
 
-                {/* Built-in Offline GGUF Status */}
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 space-y-3">
+                {/* Online API Keys (OpenAI, Gemini, Groq, OpenRouter, Anthropic) */}
+                <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.025] p-4 space-y-3" dir="rtl">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <HardDrive size={16} className="text-sky-400" />
-                      <span className="text-sm font-semibold text-zinc-100">Built-in Offline GGUF Status</span>
+                    <div>
+                      <h4 className="text-xs font-semibold text-neutral-900 dark:text-zinc-100 font-arabic">
+                        مفاتيح الموديلات الأونلاين (API Keys)
+                      </h4>
+                      <p className="text-[11px] text-neutral-500 dark:text-zinc-400 font-arabic">
+                        أضف أي مفتاح API ليتم تفعيل موديلاته تلقائياً في القائمة بجانب الموديلات المجانية.
+                      </p>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/30 text-sky-300 text-[11px] font-mono flex items-center gap-1">
-                      <CheckCircle2 size={12} />
-                      <span>Offline Ready</span>
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeApiKeys(apiKeys);
+                        setKeysSavedMsg("✓ تم حفظ المفاتيح وتحديث الموديلات");
+                        setTimeout(() => {
+                          setKeysSavedMsg(null);
+                          loadModelsNow();
+                          onModelsUpdated?.();
+                        }, 800);
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-neutral-900 text-white dark:bg-white dark:text-black text-xs font-semibold cursor-pointer font-arabic"
+                    >
+                      حفظ وتفعيل
+                    </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5" dir="ltr">
                     {[
-                      { id: "momo1-pro", label: "momo1-pro (3.1B)", tag: "Core Reasoning" },
-                      { id: "momo1-turbo", label: "momo1-turbo (1.5B)", tag: "Ultra Fast" },
-                      { id: "smolvlm-500m", label: "smolvlm-500m (500M)", tag: "Offline Vision" },
-                    ].map((g) => (
-                      <div key={g.id} className="px-3 py-2 rounded-lg bg-black/35 border border-white/[0.07] flex flex-col gap-0.5">
-                        <span className="text-xs font-mono text-zinc-100">{g.label}</span>
-                        <span className="text-[10.5px] text-sky-300/80">{g.tag}</span>
+                      { key: "openai" as const, label: "OpenAI API Key", placeholder: "sk-..." },
+                      { key: "gemini" as const, label: "Google Gemini API Key", placeholder: "AIza..." },
+                      { key: "groq" as const, label: "Groq API Key", placeholder: "gsk_..." },
+                      { key: "openrouter" as const, label: "OpenRouter API Key", placeholder: "sk-or-..." },
+                      { key: "anthropic" as const, label: "Anthropic API Key", placeholder: "sk-ant-..." },
+                    ].map((field) => (
+                      <div key={field.key} className="space-y-1">
+                        <label className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">{field.label}</label>
+                        <input
+                          type="password"
+                          value={apiKeys[field.key] || ""}
+                          onChange={(e) => onChangeApiKeys({ ...apiKeys, [field.key]: e.target.value })}
+                          placeholder={field.placeholder}
+                          className="w-full bg-black/[0.04] dark:bg-black/45 border border-black/[0.1] dark:border-white/[0.12] rounded-lg px-3 py-1.5 text-xs font-mono outline-none"
+                        />
                       </div>
                     ))}
                   </div>
+                  {keysSavedMsg && (
+                    <div className="text-[11.5px] text-emerald-500 font-arabic">{keysSavedMsg}</div>
+                  )}
                 </div>
 
-                {/* 100% Offline Mode Notice */}
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 flex items-center justify-between gap-4">
+                {/* Free Keyless Cloud Status */}
+                <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.025] p-4 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">
-                    <ShieldCheck size={16} className="text-emerald-400" />
-                    <span className="text-sm font-semibold text-zinc-100">100% Offline Local Mode</span>
+                    <Cloud size={16} className="text-emerald-400" />
+                    <div>
+                      <div className="text-sm font-semibold text-neutral-900 dark:text-zinc-100">Free Keyless Cloud Auto-Router</div>
+                      <p className="text-[11px] text-neutral-500 dark:text-zinc-400 font-arabic">
+                        موديلات مجانية بدون API Key تعمل تلقائياً مع تبديل فوري عند تعطل أي مزود.
+                      </p>
+                    </div>
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[11px] font-mono">
-                    Offline Only • Zero Cloud
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-400 text-[11px] font-mono shrink-0">
+                    Active • Auto-Failover
                   </span>
                 </div>
               </div>
@@ -1068,7 +1209,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="text-xs font-semibold text-zinc-100 font-arabic">تحديثات البرنامج (Check for Updates)</div>
                       <div className="text-[11px] text-zinc-400 font-mono">
-                        Current: v{updateInfo?.current_version || "2.0.1"}
+                        Current: v{updateInfo?.current_version || "2.1.0"}
                         {updateInfo?.latest_version ? ` • Latest: v${updateInfo.latest_version}` : ""}
                       </div>
                     </div>

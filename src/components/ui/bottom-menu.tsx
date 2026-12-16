@@ -42,11 +42,12 @@ export interface BottomMenuProps {
   className?: string;
 }
 
-type MenuView = "default" | "home" | "search" | "notifications" | "profile" | "theme";
+type MenuView = "default" | "home" | "search" | "notifications" | "opencode" | "profile" | "theme";
 
 const MAIN_NAV: { icon: any; name: Exclude<MenuView, "default">; title: string }[] = [
   { icon: PlusSignIcon, name: "home", title: "إجراء سريع" },
   { icon: Search01Icon, name: "search", title: "الأدوات والبحث" },
+  { icon: SourceCodeIcon, name: "opencode", title: "OpenCode CLI" },
   { icon: Notification03Icon, name: "notifications", title: "السجل والملفات" },
   { icon: UserEdit01Icon, name: "profile", title: "الملف والإعدادات" },
   { icon: Sun03Icon, name: "theme", title: "المظهر" },
@@ -365,6 +366,9 @@ export function BottomMenu({
                 if (isProfile) {
                   setView("default");
                   onOpenSettings();
+                } else if (name === "opencode") {
+                  setView("default");
+                  onOpenCode();
                 } else {
                   setView(view === name ? "default" : name);
                 }

@@ -64,6 +64,7 @@ impl AppState {
     ) -> Result<Self, MomoError> {
         let media_dir = base_dir.join("media_storage");
         std::fs::create_dir_all(&media_dir)?;
+        let _ = std::fs::create_dir_all(base_dir.join("models"));
 
         let http_client = reqwest::Client::builder()
             .no_proxy()
@@ -116,7 +117,27 @@ impl AppState {
     }
 
     pub fn provider_keys(&self) -> ProviderKeys {
-        ProviderKeys
+        let raw = self
+            .storage
+            .get_setting("api_keys_json")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "{}".to_string());
+        let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let get = |k: &str| {
+            val.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        ProviderKeys {
+            openai: get("openai"),
+            gemini: get("gemini"),
+            groq: get("groq"),
+            openrouter: get("openrouter"),
+            anthropic: get("anthropic"),
+        }
     }
 }
 
@@ -405,11 +426,16 @@ async fn dispatch_request(
         )),
 
         (Method::GET, "/api/settings/api_keys") => {
+            let k = state.provider_keys();
             Ok(json_resp(
                 StatusCode::OK,
                 json!({
                     "ollama_url": state.ollama_url(),
-                    "offline_only": true,
+                    "openai": k.openai,
+                    "gemini": k.gemini,
+                    "groq": k.groq,
+                    "openrouter": k.openrouter,
+                    "anthropic": k.anthropic,
                 }),
             ))
         }
@@ -424,6 +450,24 @@ async fn dispatch_request(
                         .map_err(MomoError::Database)?;
                 }
             }
+            let existing = state.provider_keys();
+            let pick = |k: &str, prev: String| {
+                body.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or(prev)
+            };
+            let merged = json!({
+                "openai": pick("openai", existing.openai),
+                "gemini": pick("gemini", existing.gemini),
+                "groq": pick("groq", existing.groq),
+                "openrouter": pick("openrouter", existing.openrouter),
+                "anthropic": pick("anthropic", existing.anthropic),
+            });
+            state
+                .storage
+                .set_setting("api_keys_json", &merged.to_string())
+                .map_err(MomoError::Database)?;
             Ok(json_resp(
                 StatusCode::OK,
                 json!({
@@ -1228,10 +1272,181 @@ async fn dispatch_request(
             Ok(bytes_resp(StatusCode::OK, "audio/wav", wav))
         }
 
-        (Method::POST, "/api/voice/stt") => Ok(json_resp(
-            StatusCode::OK,
-            json!({ "success": false, "text": "", "note": "Browser WebSpeech STT active" }),
-        )),
+        (Method::GET, "/api/system/hardware_recommend") => {
+            let models_dir = state.base_dir.join("models");
+            let _ = std::fs::create_dir_all(&models_dir);
+            let models_dir_str = models_dir.to_string_lossy().to_string();
+
+            let hw = tokio::task::spawn_blocking(|| {
+                let ps = "$cs = Get-CimInstance Win32_ComputerSystem; \
+                          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1); \
+                          $gpus = (Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join ', '; \
+                          $ramGb = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1); \
+                          @{ ram_gb = $ramGb; cpu = $cpu.Name; cores = $cpu.NumberOfLogicalProcessors; gpu = $gpus } | ConvertTo-Json -Compress";
+                hidden_cmd("powershell").args(["-NoProfile", "-Command", ps]).output()
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .filter(|o| o.status.success())
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .unwrap_or_else(|| json!({ "ram_gb": 8.0, "cpu": "Detected PC CPU", "cores": 4, "gpu": "Integrated / Standard GPU" }));
+
+            let ram_gb = hw.get("ram_gb").and_then(|v| v.as_f64()).unwrap_or(8.0);
+            let (tier, recommendations) = if ram_gb < 8.0 {
+                (
+                    "خفيف (RAM < 8 GB) — موديلات سريعة 1B–1.5B",
+                    json!([
+                        {
+                            "name": "Qwen2.5-1.5B-Instruct (GGUF)",
+                            "ollama_tag": "qwen2.5:1.5b",
+                            "size": "~1.0 GB",
+                            "reason": "ممتاز للأجهزة ذات الذاكرة المحدودة وسريع جداً",
+                            "download_url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/tree/main"
+                        },
+                        {
+                            "name": "Llama-3.2-1B-Instruct (GGUF)",
+                            "ollama_tag": "llama3.2:1b",
+                            "size": "~0.8 GB",
+                            "reason": "خفيف جداً للمحادثة والملخصات",
+                            "download_url": "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/tree/main"
+                        }
+                    ]),
+                )
+            } else if ram_gb <= 16.0 {
+                (
+                    "متوازن (RAM 8–16 GB) — موديلات 3B–4B قوية",
+                    json!([
+                        {
+                            "name": "Qwen2.5-Coder-3B-Instruct (GGUF)",
+                            "ollama_tag": "qwen2.5-coder:3b",
+                            "size": "~2.0 GB",
+                            "reason": "مثالي للبرمجة والكتابة على جهازك",
+                            "download_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/tree/main"
+                        },
+                        {
+                            "name": "Gemma-3-4B-it (GGUF)",
+                            "ollama_tag": "gemma3:4b",
+                            "size": "~2.6 GB",
+                            "reason": "قوي في العربية والتحليل العام",
+                            "download_url": "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/tree/main"
+                        },
+                        {
+                            "name": "Llama-3.2-3B-Instruct (GGUF)",
+                            "ollama_tag": "llama3.2:3b",
+                            "size": "~2.0 GB",
+                            "reason": "متوازن وسريع للمهام اليومية",
+                            "download_url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/tree/main"
+                        }
+                    ]),
+                )
+            } else {
+                (
+                    "قوي (RAM > 16 GB) — موديلات 7B–14B احترافية",
+                    json!([
+                        {
+                            "name": "Qwen2.5-Coder-7B-Instruct (GGUF)",
+                            "ollama_tag": "qwen2.5-coder:7b",
+                            "size": "~4.7 GB",
+                            "reason": "أداء برمجي عالي الدقة مع جهازك",
+                            "download_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/main"
+                        },
+                        {
+                            "name": "DeepSeek-R1-Distill-Qwen-7B (GGUF)",
+                            "ollama_tag": "deepseek-r1:7b",
+                            "size": "~4.7 GB",
+                            "reason": "ممتاز للتفكير المنطقي العميق وحل المشكلات",
+                            "download_url": "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/tree/main"
+                        }
+                    ]),
+                )
+            };
+
+            Ok(json_resp(
+                StatusCode::OK,
+                json!({
+                    "hardware": hw,
+                    "tier": tier,
+                    "models_dir": models_dir_str,
+                    "recommendations": recommendations,
+                }),
+            ))
+        }
+
+        (Method::POST, "/api/system/open_models_folder") => {
+            let models_dir = state.base_dir.join("models");
+            let _ = std::fs::create_dir_all(&models_dir);
+            let _ = Command::new("explorer").arg(&models_dir).spawn();
+            Ok(json_resp(
+                StatusCode::OK,
+                json!({
+                    "success": true,
+                    "models_dir": models_dir.to_string_lossy().to_string(),
+                }),
+            ))
+        }
+
+        (Method::POST, "/api/voice/stt") => {
+            let content_type = req
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let raw_bytes = req
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| MomoError::BadRequest(format!("Read audio error: {e}")))?
+                .to_bytes();
+
+            let wav_bytes = if let Some(b) = parse_first_multipart_file(&content_type, &raw_bytes) {
+                b.2
+            } else {
+                raw_bytes.to_vec()
+            };
+
+            if wav_bytes.len() < 44 {
+                return Ok(json_resp(StatusCode::OK, json!({ "success": false, "text": "", "error": "Audio too short" })));
+            }
+
+            let text = tokio::task::spawn_blocking(move || {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let wav_path = std::env::temp_dir().join(format!("momo2_stt_{ts}.wav"));
+                if std::fs::write(&wav_path, &wav_bytes).is_err() {
+                    return String::new();
+                }
+                let ps = format!(
+                    "Add-Type -AssemblyName System.Speech; \
+                     $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; \
+                     $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); \
+                     $rec.SetInputToWaveFile('{}'); \
+                     $res = $rec.Recognize(); \
+                     if ($res) {{ Write-Output $res.Text }}; \
+                     $rec.Dispose()",
+                    wav_path.display().to_string().replace('\'', "''")
+                );
+                let out = hidden_cmd("powershell").args(["-NoProfile", "-Command", &ps]).output();
+                let _ = std::fs::remove_file(&wav_path);
+                out.ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+
+            Ok(json_resp(
+                StatusCode::OK,
+                json!({
+                    "success": !text.is_empty(),
+                    "text": text,
+                }),
+            ))
+        }
 
         (Method::POST, "/api/code/run") => {
             let body = read_json_body(req).await?;
@@ -1356,11 +1571,30 @@ async fn dispatch_request(
             let report = discover_offline_and_free_models()
                 .await
                 .map_err(MomoError::Internal)?;
+            let keys = state.provider_keys();
+            let mut api_models = Vec::new();
+            if !keys.openai.is_empty() {
+                api_models.push(json!({ "id": "openai:gpt-4o-mini", "name": "OpenAI GPT-4o Mini", "badge": "API Key" }));
+                api_models.push(json!({ "id": "openai:gpt-4o", "name": "OpenAI GPT-4o", "badge": "API Key" }));
+            }
+            if !keys.gemini.is_empty() {
+                api_models.push(json!({ "id": "gemini:gemini-2.5-flash", "name": "Gemini 2.5 Flash", "badge": "API Key" }));
+                api_models.push(json!({ "id": "gemini:gemini-2.5-pro", "name": "Gemini 2.5 Pro", "badge": "API Key" }));
+            }
+            if !keys.groq.is_empty() {
+                api_models.push(json!({ "id": "groq:llama-3.3-70b-versatile", "name": "Groq Llama 3.3 70B", "badge": "API Key" }));
+            }
+            if !keys.openrouter.is_empty() {
+                api_models.push(json!({ "id": "openrouter:openrouter/auto", "name": "OpenRouter Auto", "badge": "API Key" }));
+            }
+            if !keys.anthropic.is_empty() {
+                api_models.push(json!({ "id": "anthropic:claude-3-5-sonnet-latest", "name": "Claude 3.5 Sonnet", "badge": "API Key" }));
+            }
             Ok(json_resp(
                 StatusCode::OK,
                 json!({
-                    "cloud": [],
-                    "free_cloud": [],
+                    "cloud": api_models,
+                    "free_cloud": report.free_cloud,
                     "local": report.local_gguf,
                     "ollama": report.ollama,
                     "local_servers": report.lm_studio,
@@ -1453,11 +1687,21 @@ async fn dispatch_request(
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
             let mut ollama_url = state.ollama_url();
-            let keys = state.provider_keys();
+            let mut keys = state.provider_keys();
             if let Some(ak) = body.get("api_keys") {
                 if let Some(u) = ak.get("ollama_url").and_then(|v| v.as_str()) {
                     if !u.trim().is_empty() { ollama_url = u.trim().to_string(); }
                 }
+                let set_if = |field: &str, target: &mut String| {
+                    if let Some(v) = ak.get(field).and_then(|x| x.as_str()) {
+                        if !v.trim().is_empty() { *target = v.trim().to_string(); }
+                    }
+                };
+                set_if("openai", &mut keys.openai);
+                set_if("gemini", &mut keys.gemini);
+                set_if("groq", &mut keys.groq);
+                set_if("openrouter", &mut keys.openrouter);
+                set_if("anthropic", &mut keys.anthropic);
             }
             let data = complete_single_provider(
                 &state.http_client,
@@ -1531,11 +1775,21 @@ async fn dispatch_request(
             let breakers = Arc::clone(&state.breakers);
             let base_dir = state.base_dir.clone();
             let mut ollama_url = state.ollama_url();
-            let keys = state.provider_keys();
+            let mut keys = state.provider_keys();
             if let Some(ak) = body.get("api_keys") {
                 if let Some(u) = ak.get("ollama_url").and_then(|v| v.as_str()) {
                     if !u.trim().is_empty() { ollama_url = u.trim().to_string(); }
                 }
+                let set_if = |field: &str, target: &mut String| {
+                    if let Some(v) = ak.get(field).and_then(|x| x.as_str()) {
+                        if !v.trim().is_empty() { *target = v.trim().to_string(); }
+                    }
+                };
+                set_if("openai", &mut keys.openai);
+                set_if("gemini", &mut keys.gemini);
+                set_if("groq", &mut keys.groq);
+                set_if("openrouter", &mut keys.openrouter);
+                set_if("anthropic", &mut keys.anthropic);
             }
             tokio::spawn(async move {
                 stream_chat_sse(client, local_client, breakers, base_dir, model, messages, ollama_url, keys, image_data_url, tx).await;
@@ -1614,6 +1868,11 @@ pub fn resolve_base_dir() -> PathBuf {
             if parent.join("dist").is_dir() {
                 return parent.to_path_buf();
             }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            return exe_dir.to_path_buf();
         }
     }
     PathBuf::from(r"D:\AntiyGravity\projects\MOMO1-Rust-React")
