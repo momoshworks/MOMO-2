@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ApiKeysConfig } from "./components/SettingsModal";
 import { DotPattern } from "@/components/ui/dot-pattern";
-import { TiltedDock, type DockItem } from "@/components/ui/tilted-dock";
+import { BottomMenu } from "@/components/ui/bottom-menu";
 import { resolveApiUrl } from "@/lib/utils";
 
 const UsefulToolsHub = lazy(() =>
@@ -1209,82 +1209,6 @@ export default function App() {
   const todayChats = chatList.filter((c) => now - c.timestamp < oneDay);
   const previousChats = chatList.filter((c) => now - c.timestamp >= oneDay);
 
-  const navItems: DockItem[] = [
-    {
-      name: "جديد",
-      url: "#new",
-      icon: Plus,
-      onClick: () => {
-        setHistoryPopoverOpen(false);
-        handleStartNewChat();
-      },
-    },
-    {
-      name: `السجل (${chatList.length})`,
-      url: "#history",
-      icon: History,
-      onClick: () => setHistoryPopoverOpen((v) => !v),
-    },
-    {
-      name: "OpenCode",
-      url: "#code",
-      icon: Terminal,
-      onClick: () => {
-        setHistoryPopoverOpen(false);
-        setActiveNav("code");
-      },
-    },
-    {
-      name: "الوسائط",
-      url: "#media",
-      icon: HardDrive,
-      badge: mediaItems.length > 0,
-      onClick: () => {
-        setHistoryPopoverOpen(false);
-        setActiveNav("apps");
-      },
-    },
-    {
-      name: "المواقع",
-      url: "#websites",
-      icon: Globe,
-      onClick: () => {
-        setHistoryPopoverOpen(false);
-        setActiveNav("websites");
-      },
-    },
-    {
-      name: theme === "dark" ? "الوضع الفاتح" : "الوضع الداكن",
-      url: "#theme",
-      icon: theme === "dark" ? Sun : Moon,
-      onClick: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
-    },
-    {
-      name: "الإعدادات",
-      url: "#settings",
-      icon: User,
-      avatarUrl: userAvatar || undefined,
-      avatarLetter: (userName || "M").trim().charAt(0).toUpperCase(),
-      onClick: () => {
-        setHistoryPopoverOpen(false);
-        setActiveNav("settings");
-      },
-    },
-  ];
-
-  const activeNavLabel =
-    activeNav === "code"
-      ? "OpenCode"
-      : activeNav === "apps"
-        ? "الوسائط"
-        : activeNav === "websites"
-          ? "المواقع"
-          : activeNav === "settings"
-            ? "الإعدادات"
-            : historyPopoverOpen
-              ? `السجل (${chatList.length})`
-              : "جديد";
-
   return (
     <div
       className={`theme-surface font-sans antialiased h-screen w-screen overflow-hidden flex select-none relative ${
@@ -1406,7 +1330,38 @@ export default function App() {
           <header className="w-full h-14 px-4 pt-2 flex items-center justify-between gap-2 shrink-0 z-30 relative">
             <div className="w-8 shrink-0 hidden sm:block" />
             <div className="flex-1 flex justify-center min-w-0">
-              <TiltedDock inline items={navItems} activeItem={activeNavLabel} />
+              <BottomMenu
+                direction="down"
+                onNewChat={() => {
+                  setHistoryPopoverOpen(false);
+                  handleStartNewChat();
+                }}
+                onToggleHistory={() => setHistoryPopoverOpen((v) => !v)}
+                onOpenCode={() => {
+                  setHistoryPopoverOpen(false);
+                  setActiveNav("code");
+                }}
+                onOpenMedia={() => {
+                  setHistoryPopoverOpen(false);
+                  setActiveNav("apps");
+                }}
+                onOpenWebsites={() => {
+                  setHistoryPopoverOpen(false);
+                  setActiveNav("websites");
+                }}
+                onOpenSettings={() => {
+                  setHistoryPopoverOpen(false);
+                  setActiveNav("settings");
+                }}
+                onVoiceNote={isListening ? stopAudioRecording : startAudioRecording}
+                onCaptureScreen={handleCaptureScreen}
+                chatsCount={chatList.length}
+                mediaCount={mediaItems.length}
+                theme={theme}
+                onChangeTheme={setTheme}
+                userName={userName}
+                userAvatar={userAvatar}
+              />
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {messages.length > 0 && (
