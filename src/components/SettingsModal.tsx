@@ -1068,7 +1068,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="text-xs font-semibold text-zinc-100 font-arabic">تحديثات البرنامج (Check for Updates)</div>
                       <div className="text-[11px] text-zinc-400 font-mono">
-                        Current: v{updateInfo?.current_version || "2.0.0"}
+                        Current: v{updateInfo?.current_version || "2.0.1"}
                         {updateInfo?.latest_version ? ` • Latest: v${updateInfo.latest_version}` : ""}
                       </div>
                     </div>

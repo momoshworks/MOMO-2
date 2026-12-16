@@ -47,6 +47,7 @@ import {
   History,
   Sun,
   Moon,
+  ArrowUpCircle,
 } from "lucide-react";
 
 interface ChatAttachment {
@@ -199,6 +200,50 @@ export default function App() {
   );
   const [nameDraft, setNameDraft] = useState<string>("");
   const [showNameModal, setShowNameModal] = useState<boolean>(false);
+
+  // Auto-Update State
+  const [updateStatus, setUpdateStatus] = useState<{
+    checked?: boolean;
+    current_version?: string;
+    latest_version?: string;
+    has_update?: boolean;
+    download_url?: string;
+    release_url?: string;
+    notes?: string;
+    error?: string;
+  } | null>(null);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const checkAppUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await fetch("/api/system/check_update");
+      if (res.ok) {
+        const data = await res.json();
+        setUpdateStatus({ ...data, checked: true });
+      }
+    } catch {}
+    finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const installAppUpdate = async () => {
+    if (!updateStatus?.download_url) return;
+    setInstallingUpdate(true);
+    try {
+      await fetch("/api/system/install_update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ download_url: updateStatus.download_url }),
+      });
+    } catch {}
+    finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -411,6 +456,7 @@ export default function App() {
     loadMediaItems();
     checkEngineHealth();
     refreshAllLocalModels();
+    checkAppUpdate();
     const pollId = setInterval(() => {
       refreshAllLocalModels();
     }, 15000);
@@ -1363,7 +1409,79 @@ export default function App() {
                 userAvatar={userAvatar}
               />
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 relative">
+              {/* Side Update Icon */}
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdatePopoverOpen((v) => !v);
+                  if (!updateStatus?.checked) checkAppUpdate();
+                }}
+                className={`relative w-8 h-8 rounded-full glass-orb-btn flex items-center justify-center cursor-pointer transition ${
+                  updateStatus?.has_update
+                    ? "text-emerald-400 border-emerald-400/50"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+                title={
+                  updateStatus?.has_update
+                    ? `يتوفر تحديث جديد v${updateStatus.latest_version}`
+                    : "فحص التحديثات"
+                }
+              >
+                <ArrowUpCircle size={15} className={checkingUpdate ? "animate-spin" : ""} />
+                {updateStatus?.has_update && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                )}
+              </button>
+
+              {updatePopoverOpen && (
+                <div
+                  dir="rtl"
+                  className="absolute top-10 right-0 w-72 glass-dropdown rounded-2xl p-3.5 z-50 space-y-2.5 shadow-2xl border border-black/[0.1] dark:border-white/[0.14]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold font-arabic text-neutral-900 dark:text-white">
+                      تحديثات MOMO 2
+                    </span>
+                    <button
+                      type="button"
+                      onClick={checkAppUpdate}
+                      disabled={checkingUpdate}
+                      className="text-[11px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer font-arabic"
+                    >
+                      <RefreshCw size={10} className={checkingUpdate ? "animate-spin" : ""} />
+                      <span>فحص</span>
+                    </button>
+                  </div>
+                  <div className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">
+                    Current: v{updateStatus?.current_version || "2.0.1"}
+                    {updateStatus?.latest_version ? ` • Latest: v${updateStatus.latest_version}` : ""}
+                  </div>
+                  {updateStatus?.has_update ? (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-xs text-emerald-500 dark:text-emerald-400 font-semibold font-arabic">
+                        يتوفر إصدار جديد v{updateStatus.latest_version}!
+                      </div>
+                      <button
+                        type="button"
+                        onClick={installAppUpdate}
+                        disabled={installingUpdate}
+                        className="w-full py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 font-arabic"
+                      >
+                        <Download size={13} />
+                        <span>{installingUpdate ? "جاري التنزيل والتثبيت..." : "تنزيل وتثبيت الآن"}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-neutral-600 dark:text-zinc-300 font-arabic">
+                      {updateStatus?.error
+                        ? `⚠️ ${updateStatus.error}`
+                        : "✓ لديك أحدث إصدار حالياً."}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {messages.length > 0 && (
                 <>
                   <button
