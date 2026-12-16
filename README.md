@@ -1,5 +1,5 @@
 # 🦀⚛️ MOMO 1 AI - Rust & React Desktop Edition
-**المطور والمبرمج الوحيد:** محمد شعبان (Mohamed Shaaban)  
+**المطور :** محمد شعبان (Mohamed Shaaban)  
 **الواجهة:** React 18 + Vite + Tailwind CSS + Lucide Icons بتصميم Ollama Desktop الفاخر  
 **الواجهة الخلفية:** Rust (Tauri Architecture) + محرك GGUF الداخلي المستقل  
 **الأيقونة:** أيقونة خاصة مخصصة للنسخة (`icon.ico` / `icon.png`)
