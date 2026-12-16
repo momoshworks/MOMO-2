@@ -1467,7 +1467,7 @@ export default function App() {
                     </button>
                   </div>
                   <div className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">
-                    Current: v{updateStatus?.current_version || "2.1.0"}
+                    Current: v{updateStatus?.current_version || "2.1.1"}
                     {updateStatus?.latest_version ? ` • Latest: v${updateStatus.latest_version}` : ""}
                   </div>
                   {updateStatus?.has_update ? (

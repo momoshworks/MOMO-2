@@ -244,30 +244,69 @@ async fn call_openai_compatible(
     Ok(data)
 }
 
-async fn call_free_keyless_with_failover(
+fn parse_retry_after_secs(err: &str) -> Option<u64> {
+    let lower = err.to_ascii_lowercase();
+    let idx = lower.find("retry after ")?;
+    let rest = &lower[idx + "retry after ".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
+async fn call_pollinations_raw(
     client: &reqwest::Client,
-    breakers: &CircuitBreakerMap,
-    preferred: &str,
+    model: &str,
     messages: &[ChatMessage],
 ) -> Result<Value, String> {
-    let all_free = ["openai", "qwen-coder", "mistral", "deepseek", "llama"];
-    let mut order: Vec<&str> = Vec::with_capacity(all_free.len());
-    let pref = preferred.trim_start_matches("free:").trim();
-    if !pref.is_empty() && pref != "auto" {
-        order.push(pref);
+    let resp = client
+        .post("https://text.pollinations.ai/")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "MOMO-2/2.1.0")
+        .json(&json!({
+            "model": model,
+            "messages": messages,
+            "private": true
+        }))
+        .timeout(Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(|e| format!("Pollinations raw error: {e}"))?;
+
+    let status = resp.status();
+    let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {}", txt.chars().take(240).collect::<String>()));
     }
-    for m in all_free {
-        if !order.contains(&m) {
-            order.push(m);
+    if txt.trim().is_empty() {
+        return Err("Empty response from Pollinations".to_string());
+    }
+    Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": txt } }] }))
+}
+
+async fn call_free_keyless_with_failover(
+    client: &reqwest::Client,
+    local_client: &reqwest::Client,
+    breakers: &CircuitBreakerMap,
+    base_dir: &Path,
+    preferred: &str,
+    messages: &[ChatMessage],
+    ollama_url: &str,
+    keys: &ProviderKeys,
+) -> Result<Value, String> {
+    let pref = preferred.trim_start_matches("free:").trim();
+    let mut candidates: Vec<&str> = Vec::new();
+    if !pref.is_empty() && pref != "auto" && matches!(pref, "openai" | "openai-fast") {
+        candidates.push(pref);
+    }
+    for m in ["openai", "openai-fast"] {
+        if !candidates.contains(&m) {
+            candidates.push(m);
         }
     }
 
-    let mut last_err = String::from("All free keyless providers failed");
-    for model_name in order {
-        let key = format!("free:{model_name}");
-        if breakers.is_open(&key) {
-            continue;
-        }
+    let mut last_err = String::new();
+    let mut rate_limit_secs: Option<u64> = None;
+
+    for model_name in &candidates {
         match call_openai_compatible(
             client,
             "https://text.pollinations.ai/openai",
@@ -278,17 +317,114 @@ async fn call_free_keyless_with_failover(
         )
         .await
         {
-            Ok(data) => {
-                breakers.reset(&key);
-                return Ok(data);
-            }
+            Ok(data) => return Ok(data),
             Err(e) => {
-                breakers.trip(&key, Duration::from_secs(30));
+                if let Some(secs) = parse_retry_after_secs(&e) {
+                    rate_limit_secs = Some(secs);
+                }
+                let _ = &e;
                 last_err = e;
             }
         }
+        match call_pollinations_raw(client, model_name, messages).await {
+            Ok(data) => return Ok(data),
+            Err(e) => {
+                if let Some(secs) = parse_retry_after_secs(&e) {
+                    rate_limit_secs = Some(secs);
+                }
+                last_err = e;
+                if rate_limit_secs.is_some() {
+                    break;
+                }
+            }
+        }
     }
-    Err(last_err)
+
+    // Try OpenCode Zen free keyless models as an independent backup provider
+    for zen_model in ["mimo-v2.6-flash-free", "deepseek-v4.1-flash-free", "big-pickle"] {
+        if let Ok(data) = call_openai_compatible(
+            client,
+            "https://opencode.ai/zen/v1/chat/completions",
+            None,
+            zen_model,
+            messages,
+            &[("User-Agent", "opencode/1.0")],
+        )
+        .await
+        {
+            return Ok(data);
+        }
+    }
+
+    // Wait briefly and retry once if the free cooldown is short (<= 15s)
+    if let Some(secs) = rate_limit_secs {
+        if secs <= 15 {
+            tokio::time::sleep(Duration::from_secs(secs + 1)).await;
+            if let Ok(data) = call_openai_compatible(
+                client,
+                "https://text.pollinations.ai/openai",
+                None,
+                "openai",
+                messages,
+                &[],
+            )
+            .await
+            {
+                return Ok(data);
+            }
+            if let Ok(data) = call_pollinations_raw(client, "openai", messages).await {
+                return Ok(data);
+            }
+        }
+    }
+
+    // Automatic fallback to any configured user API key if free tier is rate-limited
+    let api_fallbacks: [(&str, &str); 5] = [
+        ("groq", "groq:llama-3.3-70b-versatile"),
+        ("gemini", "gemini:gemini-2.0-flash"),
+        ("openrouter", "openrouter:meta-llama/llama-3.3-70b-instruct:free"),
+        ("openai", "openai:gpt-4o-mini"),
+        ("anthropic", "anthropic:claude-3-5-haiku-latest"),
+    ];
+    for (prov, fallback_model) in api_fallbacks {
+        let has_key = match prov {
+            "groq" => !keys.groq.trim().is_empty(),
+            "gemini" => !keys.gemini.trim().is_empty(),
+            "openrouter" => !keys.openrouter.trim().is_empty(),
+            "openai" => !keys.openai.trim().is_empty(),
+            "anthropic" => !keys.anthropic.trim().is_empty(),
+            _ => false,
+        };
+        if has_key {
+            if let Ok(data) = Box::pin(complete_single_provider(
+                client,
+                local_client,
+                breakers,
+                base_dir,
+                fallback_model,
+                messages,
+                ollama_url,
+                keys,
+                None,
+            ))
+            .await
+            {
+                return Ok(data);
+            }
+        }
+    }
+
+    if let Some(secs) = rate_limit_secs {
+        return Err(format!(
+            "تم الوصول للحد المجاني المؤقت بدون مفتاح (رسالة كل 45 ثانية). انتظر {secs} ثانية وأعد المحاولة، أو أضف مفتاح API مجاني (Groq / Gemini) في الإعدادات أو ضع موديل محلي في مجلد models/."
+        ));
+    }
+
+    Err(if last_err.is_empty() {
+        "تعذر الاتصال بالموديل المجاني حالياً. حاول مرة أخرى بعد قليل أو أضف مفتاح API في الإعدادات.".to_string()
+    } else {
+        last_err
+    })
 }
 
 /// Performs a single completion against Local, Free Keyless, or User API-Key Online providers.
@@ -305,7 +441,17 @@ pub async fn complete_single_provider(
     _tools: Option<&[Value]>,
 ) -> Result<Value, String> {
     if model.starts_with("free:") {
-        return call_free_keyless_with_failover(client, breakers, model, messages).await;
+        return call_free_keyless_with_failover(
+            client,
+            local_client,
+            breakers,
+            base_dir,
+            model,
+            messages,
+            ollama_url,
+            keys,
+        )
+        .await;
     }
 
     if let Some(real_model) = model.strip_prefix("openai:") {

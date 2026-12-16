@@ -1,6 +1,6 @@
 [package]
 name = "momo2"
-version = "2.1.0"
+version = "2.1.1"
 description = "MOMO 2 - Ultra-Minimalist Local AI Desktop & Engine (100% Pure Rust)"
 authors = ["Mohamed Shaaban"]
 edition = "2021"
