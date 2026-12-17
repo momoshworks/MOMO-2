@@ -1,5 +1,6 @@
 use crate::router::{
-    find_gguf_file_on_pc, list_local_openai_servers_with_client, probe_ollama_with_client,
+    find_cact_file_on_pc, find_gguf_file_on_pc, list_local_openai_servers_with_client,
+    probe_ollama_with_client,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7,11 +8,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, Mutex};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -72,28 +73,22 @@ impl CircuitBreakerMap {
     }
 }
 
-/// Normalizes model IDs across Offline Local, Free Keyless Cloud, and User API-Key Online providers.
+/// Normalizes model IDs across 100% Offline Local engines only (`gguf:`, `cactus:`, `ollama:`, `local_server:`, `lmstudio:`).
 pub fn normalize_to_free_or_local_model(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Cow::Borrowed("free:auto");
+        return Cow::Borrowed("");
     }
     let lower = trimmed.to_ascii_lowercase();
     let allowed = lower.starts_with("ollama:")
         || lower.starts_with("local_server:")
         || lower.starts_with("lmstudio:")
         || lower.starts_with("gguf:")
-        || lower.starts_with("free:")
-        || lower.starts_with("opencode:")
-        || lower.starts_with("openai:")
-        || lower.starts_with("gemini:")
-        || lower.starts_with("groq:")
-        || lower.starts_with("openrouter:")
-        || lower.starts_with("anthropic:");
+        || lower.starts_with("cactus:");
     if allowed {
         Cow::Borrowed(trimmed)
     } else {
-        Cow::Owned(format!("gguf:{trimmed}"))
+        Cow::Borrowed("")
     }
 }
 
@@ -107,8 +102,25 @@ async fn run_local_gguf_chat(
     messages: &[ChatMessage],
     image_data_url: Option<&str>,
 ) -> Result<String, String> {
+    run_local_gguf_chat_stream(base_dir, model_id, messages, image_data_url, None).await
+}
+
+async fn run_local_gguf_chat_stream(
+    base_dir: &Path,
+    model_id: &str,
+    messages: &[ChatMessage],
+    image_data_url: Option<&str>,
+    tx: Option<&mpsc::Sender<String>>,
+) -> Result<String, String> {
     let gguf_path = resolve_gguf_path(base_dir, model_id)
         .ok_or_else(|| format!("لم يتم العثور على ملف الموديل على الجهاز: {model_id}"))?;
+
+    if let Some(sender) = tx {
+        let fname = gguf_path.file_name().and_then(|s| s.to_str()).unwrap_or(model_id);
+        let _ = sender
+            .send(format!("data: {}\n\n", json!({ "status": format!("⏳ جاري تحميل الموديل المحلي ({fname}) في الذاكرة...") })))
+            .await;
+    }
 
     let mmproj_path = if image_data_url.is_some() {
         gguf_path.parent().and_then(|dir| {
@@ -126,17 +138,23 @@ async fn run_local_gguf_chat(
     };
 
     let py_script = r#"
-import sys, json
+import sys, json, os
 from llama_cpp import Llama
 req = json.loads(sys.stdin.read())
 mmproj = req.get("mmproj_path")
 img = req.get("image_data_url")
 msgs = req["messages"]
+threads = max(4, (os.cpu_count() or 8) // 2)
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
 
 if mmproj and img:
     from llama_cpp.llama_chat_format import MTMDChatHandler
     handler = MTMDChatHandler(clip_model_path=mmproj, verbose=False)
-    llm = Llama(model_path=req["model_path"], chat_handler=handler, n_ctx=2048, n_threads=4, verbose=False)
+    llm = Llama(model_path=req["model_path"], chat_handler=handler, n_ctx=2048, n_threads=threads, verbose=False)
+    emit({"status": "🖼️ جاري تحليل الصورة وتوليد الرد..."})
     formatted = []
     for i, m in enumerate(msgs):
         if i == len(msgs) - 1 and m.get("role") == "user":
@@ -151,23 +169,50 @@ if mmproj and img:
         else:
             formatted.append(m)
     res = llm.create_chat_completion(messages=formatted, max_tokens=512, temperature=0.3, repeat_penalty=1.15)
+    emit({"content": res["choices"][0]["message"]["content"]})
 else:
-    llm = Llama(model_path=req["model_path"], n_ctx=4096, n_threads=4, verbose=False)
-    res = llm.create_chat_completion(messages=msgs, max_tokens=1536, temperature=0.5, repeat_penalty=1.15)
-
-print(json.dumps({"content": res["choices"][0]["message"]["content"]}, ensure_ascii=False))
+    llm = Llama(model_path=req["model_path"], n_ctx=4096, n_threads=threads, verbose=False)
+    emit({"status": "🧠 الموديل جاهز — جاري التفكير وتوليد الرد..."})
+    stream = llm.create_chat_completion(messages=msgs, max_tokens=1536, temperature=0.6, top_p=0.95, repeat_penalty=1.12, stream=True)
+    for chunk in stream:
+        delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
+        if delta:
+            emit({"token": delta})
 "#;
+
+    let mut effective_messages: Vec<ChatMessage> = messages.to_vec();
+    if mmproj_path.is_none() {
+        if let Some(img) = image_data_url.map(str::trim).filter(|s| !s.is_empty()) {
+            if find_cact_file_on_pc("mirage").is_some() {
+                if let Some(sender) = tx {
+                    let _ = sender
+                        .send(format!("data: {}\n\n", json!({ "status": "👁️ جاري تحليل الصورة عبر Mirage Vision..." })))
+                        .await;
+                }
+                if let Ok(vision_summary) = run_local_mirage_vision("cactus:mirage.cact", Some(img)).await {
+                    if let Some(last) = effective_messages.last_mut() {
+                        if last.role == "user" {
+                            last.content = format!(
+                                "{}\n\n[نتائج تحليل الصورة محلياً عبر Mirage Vision]:\n{}",
+                                last.content, vision_summary
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let payload = json!({
         "model_path": gguf_path.to_string_lossy().to_string(),
         "mmproj_path": mmproj_path.map(|p| p.to_string_lossy().to_string()),
         "image_data_url": image_data_url,
-        "messages": messages,
+        "messages": effective_messages,
     })
     .to_string();
 
     let mut child = hidden_tokio_cmd("python")
-        .args(["-c", py_script])
+        .args(["-u", "-c", py_script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -179,499 +224,256 @@ print(json.dumps({"content": res["choices"][0]["message"]["content"]}, ensure_as
         let _ = stdin.shutdown().await;
     }
 
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "تعذر قراءة مخرجات الموديل المحلي".to_string())?;
+    let mut reader = BufReader::new(stdout).lines();
+    let mut full_text = String::new();
+
+    while let Ok(Some(line)) = reader.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
+                if let Some(sender) = tx {
+                    let _ = sender
+                        .send(format!("data: {}\n\n", json!({ "status": status })))
+                        .await;
+                }
+            }
+            if let Some(tok) = val.get("token").and_then(|v| v.as_str()) {
+                full_text.push_str(tok);
+                if let Some(sender) = tx {
+                    let _ = sender
+                        .send(format!("data: {}\n\n", json!({ "content": tok })))
+                        .await;
+                }
+            }
+            if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
+                full_text.push_str(content);
+                if let Some(sender) = tx {
+                    let _ = sender
+                        .send(format!("data: {}\n\n", json!({ "content": content })))
+                        .await;
+                }
+            }
+        }
+    }
+
     let output = child
         .wait_with_output()
         .await
         .map_err(|e| format!("فشل تشغيل الموديل المحلي: {e}"))?;
 
-    if !output.status.success() {
+    if !output.status.success() && full_text.is_empty() {
         let err_txt = String::from_utf8_lossy(&output.stderr);
         return Err(format!("خطأ في الموديل المحلي: {}", err_txt.trim()));
     }
 
-    let out_str = String::from_utf8_lossy(&output.stdout);
-    let last_line = out_str
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
-    let parsed: Value = serde_json::from_str(last_line)
-        .map_err(|_| format!("استجابة غير صالحة من الموديل المحلي: {}", out_str.trim()))?;
-    Ok(parsed
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string())
+    Ok(full_text)
 }
 
-async fn call_openai_compatible(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: Option<&str>,
-    model: &str,
-    messages: &[ChatMessage],
-    extra_headers: &[(&str, &str)],
-) -> Result<Value, String> {
-    let mut req = client
-        .post(url)
-        .json(&json!({
-            "model": model,
-            "messages": messages,
-            "stream": false
-        }))
-        .timeout(Duration::from_secs(45));
-    if let Some(key) = api_key {
-        if !key.trim().is_empty() {
-            req = req.bearer_auth(key.trim());
-        }
-    }
-    for (k, v) in extra_headers {
-        req = req.header(*k, *v);
-    }
-    let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let txt = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", txt.chars().take(200).collect::<String>()));
-    }
-    let data: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let content = data
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if content.trim().is_empty() {
-        return Err("Empty response from provider".to_string());
-    }
-    Ok(data)
+struct MirageWorker {
+    weights: String,
+    _child: Child,
+    stdin: ChildStdin,
+    reader: tokio::io::Lines<BufReader<ChildStdout>>,
 }
 
-async fn call_opencode_cli(model_id: &str, messages: &[ChatMessage]) -> Result<Value, String> {
-    let oc_dir = std::env::temp_dir().join("momo2_oc_chat");
-    let _ = tokio::fs::create_dir_all(&oc_dir).await;
+static MIRAGE_WORKER: OnceLock<Mutex<Option<MirageWorker>>> = OnceLock::new();
 
-    let mut prompt_parts: Vec<String> = Vec::new();
-    let start_idx = messages.len().saturating_sub(8);
-    for m in &messages[start_idx..] {
-        let role_label = match m.role.as_str() {
-            "system" => "System",
-            "assistant" => "Assistant",
-            _ => "User",
-        };
-        let content = m.content.trim();
-        if !content.is_empty() {
-            prompt_parts.push(format!("{role_label}: {content}"));
-        }
-    }
-    let prompt = if prompt_parts.len() == 1 && messages.last().map(|m| m.role == "user").unwrap_or(false) {
-        messages.last().map(|m| m.content.trim().to_string()).unwrap_or_default()
-    } else {
-        format!("{}\nAssistant:", prompt_parts.join("\n"))
-    };
-
-    let output = tokio::time::timeout(
-        Duration::from_secs(60),
-        hidden_tokio_cmd("cmd")
-            .args([
-                "/C",
-                "opencode",
-                "run",
-                &prompt,
-                "-m",
-                model_id,
-                "--standalone",
-                "--format",
-                "json",
-            ])
-            .current_dir(&oc_dir)
-            .stdin(Stdio::null())
-            .output(),
-    )
-    .await
-    .map_err(|_| "انتهت مهلة OpenCode CLI (60 ثانية)".to_string())?
-    .map_err(|e| format!("تعذر تشغيل OpenCode CLI: {e}"))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut text_parts: Vec<String> = Vec::new();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            if val.get("type").and_then(|v| v.as_str()) == Some("text") {
-                if let Some(t) = val.pointer("/part/text").and_then(|v| v.as_str()) {
-                    text_parts.push(t.to_string());
-                }
-            }
-        }
-    }
-
-    let combined = text_parts.join("").trim().to_string();
-    if !combined.is_empty() {
-        return Ok(json!({
-            "choices": [{ "message": { "role": "assistant", "content": combined } }]
-        }));
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        return Err(if stderr.is_empty() {
-            format!("OpenCode CLI exited with {}", output.status)
-        } else {
-            stderr.chars().take(240).collect()
-        });
-    }
-    Err("OpenCode CLI لم يرجع نصاً".to_string())
+fn mirage_mutex() -> &'static Mutex<Option<MirageWorker>> {
+    MIRAGE_WORKER.get_or_init(|| Mutex::new(None))
 }
 
-fn parse_retry_after_secs(err: &str) -> Option<u64> {
-    let lower = err.to_ascii_lowercase();
-    let idx = lower.find("retry after ")?;
-    let rest = &lower[idx + "retry after ".len()..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u64>().ok()
-}
+async fn spawn_mirage_worker(weights_path: &str) -> Result<MirageWorker, String> {
+    let py_script = r#"
+import sys, json, base64
+from cactus import Mirage
 
-async fn call_pollinations_raw(
-    client: &reqwest::Client,
-    model: &str,
-    messages: &[ChatMessage],
-) -> Result<Value, String> {
-    let resp = client
-        .post("https://text.pollinations.ai/")
-        .header("Content-Type", "application/json")
-        .header("User-Agent", "MOMO-2/2.1.0")
-        .json(&json!({
-            "model": model,
-            "messages": messages,
-            "private": true
-        }))
-        .timeout(Duration::from_secs(45))
-        .send()
+weights = sys.argv[1]
+m = Mirage(weights=weights)
+sys.stdout.write(json.dumps({"ready": True}) + "\n")
+sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+        img_str = req.get("image", "")
+        if img_str.startswith("data:") and "," in img_str:
+            img_bytes = base64.b64decode(img_str.split(",", 1)[1])
+        else:
+            with open(img_str, "rb") as f:
+                img_bytes = f.read()
+        res = m.describe(img_bytes)
+        sys.stdout.write(json.dumps({"ok": True, "result": res}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        sys.stdout.write(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+"#;
+
+    let mut child = hidden_tokio_cmd("python")
+        .args(["-u", "-c", py_script, weights_path])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("تعذر تشغيل محرك Mirage المحلي: {e}"))?;
+
+    let stdin = child.stdin.take().ok_or("Missing Mirage stdin")?;
+    let stdout = child.stdout.take().ok_or("Missing Mirage stdout")?;
+    let mut reader = BufReader::new(stdout).lines();
+
+    let ready_line = tokio::time::timeout(Duration::from_secs(20), reader.next_line())
         .await
-        .map_err(|e| format!("Pollinations raw error: {e}"))?;
-
-    let status = resp.status();
-    let txt = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!("HTTP {status}: {}", txt.chars().take(240).collect::<String>()));
-    }
-    if txt.trim().is_empty() {
-        return Err("Empty response from Pollinations".to_string());
-    }
-    Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": txt } }] }))
-}
-
-async fn call_free_keyless_with_failover(
-    client: &reqwest::Client,
-    local_client: &reqwest::Client,
-    breakers: &CircuitBreakerMap,
-    base_dir: &Path,
-    preferred: &str,
-    messages: &[ChatMessage],
-    ollama_url: &str,
-    keys: &ProviderKeys,
-) -> Result<Value, String> {
-    let pref = preferred.trim_start_matches("free:").trim();
-
-    // 1. Try installed OpenCode CLI first when using free:auto (fast, zero 45s IP limit)
-    if pref.is_empty() || pref == "auto" {
-        for oc_model in [
-            "opencode/mimo-v2.6-flash-free",
-            "opencode/deepseek-v4.1-flash-free",
-            "opencode/big-pickle",
-        ] {
-            if let Ok(data) = call_opencode_cli(oc_model, messages).await {
-                return Ok(data);
-            }
-        }
+        .map_err(|_| "انتهت مهلة تحميل Mirage Vision".to_string())?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "توقف محرك Mirage أثناء التحميل".to_string())?;
+    let ready_val: Value = serde_json::from_str(&ready_line).unwrap_or(Value::Null);
+    if ready_val.get("ready").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("فشل تهيئة Mirage Vision".to_string());
     }
 
-    let mut candidates: Vec<&str> = Vec::new();
-    if !pref.is_empty() && pref != "auto" && matches!(pref, "openai" | "openai-fast") {
-        candidates.push(pref);
-    }
-    for m in ["openai", "openai-fast"] {
-        if !candidates.contains(&m) {
-            candidates.push(m);
-        }
-    }
-
-    let mut last_err = String::new();
-    let mut rate_limit_secs: Option<u64> = None;
-
-    for model_name in &candidates {
-        match call_openai_compatible(
-            client,
-            "https://text.pollinations.ai/openai",
-            None,
-            model_name,
-            messages,
-            &[],
-        )
-        .await
-        {
-            Ok(data) => return Ok(data),
-            Err(e) => {
-                if let Some(secs) = parse_retry_after_secs(&e) {
-                    rate_limit_secs = Some(secs);
-                }
-                let _ = &e;
-                last_err = e;
-            }
-        }
-        match call_pollinations_raw(client, model_name, messages).await {
-            Ok(data) => return Ok(data),
-            Err(e) => {
-                if let Some(secs) = parse_retry_after_secs(&e) {
-                    rate_limit_secs = Some(secs);
-                }
-                last_err = e;
-                if rate_limit_secs.is_some() {
-                    break;
-                }
-            }
-        }
-    }
-
-    // Try OpenCode Zen free keyless models as an independent backup provider
-    for zen_model in ["mimo-v2.6-flash-free", "deepseek-v4.1-flash-free", "big-pickle"] {
-        if let Ok(data) = call_openai_compatible(
-            client,
-            "https://opencode.ai/zen/v1/chat/completions",
-            None,
-            zen_model,
-            messages,
-            &[("User-Agent", "opencode/1.0")],
-        )
-        .await
-        {
-            return Ok(data);
-        }
-    }
-
-    // Wait briefly and retry once if the free cooldown is short (<= 15s)
-    if let Some(secs) = rate_limit_secs {
-        if secs <= 15 {
-            tokio::time::sleep(Duration::from_secs(secs + 1)).await;
-            if let Ok(data) = call_openai_compatible(
-                client,
-                "https://text.pollinations.ai/openai",
-                None,
-                "openai",
-                messages,
-                &[],
-            )
-            .await
-            {
-                return Ok(data);
-            }
-            if let Ok(data) = call_pollinations_raw(client, "openai", messages).await {
-                return Ok(data);
-            }
-        }
-    }
-
-    // Automatic fallback to any configured user API key if free tier is rate-limited
-    let api_fallbacks: [(&str, &str); 5] = [
-        ("groq", "groq:llama-3.3-70b-versatile"),
-        ("gemini", "gemini:gemini-2.0-flash"),
-        ("openrouter", "openrouter:meta-llama/llama-3.3-70b-instruct:free"),
-        ("openai", "openai:gpt-4o-mini"),
-        ("anthropic", "anthropic:claude-3-5-haiku-latest"),
-    ];
-    for (prov, fallback_model) in api_fallbacks {
-        let has_key = match prov {
-            "groq" => !keys.groq.trim().is_empty(),
-            "gemini" => !keys.gemini.trim().is_empty(),
-            "openrouter" => !keys.openrouter.trim().is_empty(),
-            "openai" => !keys.openai.trim().is_empty(),
-            "anthropic" => !keys.anthropic.trim().is_empty(),
-            _ => false,
-        };
-        if has_key {
-            if let Ok(data) = Box::pin(complete_single_provider(
-                client,
-                local_client,
-                breakers,
-                base_dir,
-                fallback_model,
-                messages,
-                ollama_url,
-                keys,
-                None,
-            ))
-            .await
-            {
-                return Ok(data);
-            }
-        }
-    }
-
-    if let Some(secs) = rate_limit_secs {
-        return Err(format!(
-            "تم الوصول للحد المجاني المؤقت بدون مفتاح (رسالة كل 45 ثانية). انتظر {secs} ثانية وأعد المحاولة، أو أضف مفتاح API مجاني (Groq / Gemini) في الإعدادات أو ضع موديل محلي في مجلد models/."
-        ));
-    }
-
-    Err(if last_err.is_empty() {
-        "تعذر الاتصال بالموديل المجاني حالياً. حاول مرة أخرى بعد قليل أو أضف مفتاح API في الإعدادات.".to_string()
-    } else {
-        last_err
+    Ok(MirageWorker {
+        weights: weights_path.to_string(),
+        _child: child,
+        stdin,
+        reader,
     })
 }
 
-/// Performs a single completion against Local, Free Keyless, or User API-Key Online providers.
+pub fn format_mirage_summary(res: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(scene) = res.get("scene").and_then(|v| v.as_object()) {
+        let parts: Vec<String> = scene
+            .iter()
+            .filter_map(|(k, v)| v.as_str().filter(|s| !s.is_empty()).map(|s| format!("{k}: {s}")))
+            .collect();
+        if !parts.is_empty() {
+            lines.push(format!("**المشهد العام:** {}", parts.join(" | ")));
+        }
+    }
+    let text = res
+        .get("text")
+        .or_else(|| res.get("ocr"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !text.is_empty() {
+        lines.push(format!("**النص المستخرج (OCR):**\n```\n{text}\n```"));
+    }
+    if let Some(objs) = res.get("objects").and_then(|v| v.as_array()) {
+        let mut names = Vec::new();
+        for o in objs.iter().take(12) {
+            let nm = o.get("name").and_then(|v| v.as_str()).unwrap_or("object");
+            let pos = o.get("position").and_then(|v| v.as_str()).unwrap_or("");
+            let color = o.pointer("/description/color").and_then(|v| v.as_str()).unwrap_or("");
+            let mut lbl = nm.to_string();
+            if !color.is_empty() {
+                lbl.push_str(&format!(" ({color})"));
+            }
+            if !pos.is_empty() {
+                lbl.push_str(&format!(" [{pos}]"));
+            }
+            names.push(lbl);
+        }
+        if !names.is_empty() {
+            lines.push(format!("**العناصر المكتشفة:** {}", names.join("، ")));
+        }
+    }
+    if lines.is_empty() {
+        serde_json::to_string_pretty(res).unwrap_or_default()
+    } else {
+        lines.join("\n\n")
+    }
+}
+
+pub async fn describe_mirage_raw_json(
+    model_id: &str,
+    image_data_url: &str,
+) -> Result<Value, String> {
+    let cact_path = find_cact_file_on_pc(model_id)
+        .ok_or_else(|| format!("لم يتم العثور على ملف موديل Mirage (.cact) على الجهاز: {model_id}"))?;
+    let weights_str = cact_path.to_string_lossy().to_string();
+
+    let mut guard = mirage_mutex().lock().await;
+    let needs_spawn = match guard.as_ref() {
+        Some(w) => w.weights != weights_str,
+        None => true,
+    };
+    if needs_spawn {
+        *guard = Some(spawn_mirage_worker(&weights_str).await?);
+    }
+
+    let worker = guard.as_mut().ok_or("Mirage worker unavailable")?;
+    let req_line = format!("{}\n", json!({ "image": image_data_url }));
+    if worker.stdin.write_all(req_line.as_bytes()).await.is_err() {
+        *guard = Some(spawn_mirage_worker(&weights_str).await?);
+        let w2 = guard.as_mut().ok_or("Mirage worker unavailable")?;
+        w2.stdin
+            .write_all(req_line.as_bytes())
+            .await
+            .map_err(|e| format!("Mirage write error: {e}"))?;
+    }
+
+    let worker = guard.as_mut().ok_or("Mirage worker unavailable")?;
+    let resp_line = tokio::time::timeout(Duration::from_secs(15), worker.reader.next_line())
+        .await
+        .map_err(|_| "انتهت مهلة تحليل الصورة في Mirage".to_string())?
+        .map_err(|e| format!("Mirage read error: {e}"))?
+        .ok_or_else(|| {
+            *guard = None;
+            "انقطع اتصال محرك Mirage".to_string()
+        })?;
+
+    let val: Value = serde_json::from_str(&resp_line)
+        .map_err(|_| format!("استجابة غير صالحة من Mirage: {resp_line}"))?;
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(val.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("خطأ غير معروف في Mirage")
+            .to_string())
+    }
+}
+
+pub async fn run_local_mirage_vision(
+    model_id: &str,
+    image_data_url: Option<&str>,
+) -> Result<String, String> {
+    let Some(img) = image_data_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("📷 افتح الكاميرا المباشرة لـ **Mirage Vision** أو أرفق صورة ليقوم بتحليلها محلياً وتمرير النتائج لباقي الموديلات.".to_string());
+    };
+    let raw = describe_mirage_raw_json(model_id, img).await?;
+    Ok(format_mirage_summary(&raw))
+}
+
+/// Performs a single completion against 100% Offline Local providers only.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_single_provider(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     local_client: &reqwest::Client,
-    breakers: &CircuitBreakerMap,
+    _breakers: &CircuitBreakerMap,
     base_dir: &Path,
     model: &str,
     messages: &[ChatMessage],
     ollama_url: &str,
-    keys: &ProviderKeys,
+    _keys: &ProviderKeys,
     _tools: Option<&[Value]>,
 ) -> Result<Value, String> {
-    if let Some(real_model) = model.strip_prefix("opencode:") {
-        return call_opencode_cli(real_model, messages).await;
-    }
-
-    if model.starts_with("free:") {
-        return call_free_keyless_with_failover(
-            client,
-            local_client,
-            breakers,
-            base_dir,
-            model,
-            messages,
-            ollama_url,
-            keys,
-        )
-        .await;
-    }
-
-    if let Some(real_model) = model.strip_prefix("openai:") {
-        if keys.openai.trim().is_empty() {
-            return Err("يرجى إضافة مفتاح OpenAI API في الإعدادات".to_string());
-        }
-        return call_openai_compatible(
-            client,
-            "https://api.openai.com/v1/chat/completions",
-            Some(&keys.openai),
-            real_model,
-            messages,
-            &[],
-        )
-        .await;
-    }
-
-    if let Some(real_model) = model.strip_prefix("groq:") {
-        if keys.groq.trim().is_empty() {
-            return Err("يرجى إضافة مفتاح Groq API في الإعدادات".to_string());
-        }
-        return call_openai_compatible(
-            client,
-            "https://api.groq.com/openai/v1/chat/completions",
-            Some(&keys.groq),
-            real_model,
-            messages,
-            &[],
-        )
-        .await;
-    }
-
-    if let Some(real_model) = model.strip_prefix("openrouter:") {
-        if keys.openrouter.trim().is_empty() {
-            return Err("يرجى إضافة مفتاح OpenRouter API في الإعدادات".to_string());
-        }
-        return call_openai_compatible(
-            client,
-            "https://openrouter.ai/api/v1/chat/completions",
-            Some(&keys.openrouter),
-            real_model,
-            messages,
-            &[("HTTP-Referer", "https://github.com/momoshworks/MOMO-2"), ("X-Title", "MOMO 2")],
-        )
-        .await;
-    }
-
-    if let Some(real_model) = model.strip_prefix("gemini:") {
-        if keys.gemini.trim().is_empty() {
-            return Err("يرجى إضافة مفتاح Google Gemini API في الإعدادات".to_string());
-        }
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{real_model}:generateContent?key={}",
-            keys.gemini.trim()
-        );
-        let contents: Vec<Value> = messages
-            .iter()
-            .map(|m| {
-                json!({
-                    "role": if m.role == "assistant" { "model" } else { "user" },
-                    "parts": [{ "text": m.content }]
-                })
-            })
-            .collect();
-        let resp = client
-            .post(&url)
-            .json(&json!({ "contents": contents }))
-            .timeout(Duration::from_secs(45))
-            .send()
-            .await
-            .map_err(|e| format!("Gemini error: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Gemini HTTP {}", resp.status()));
-        }
-        let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let text = raw
-            .pointer("/candidates/0/content/parts/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        return Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }));
-    }
-
-    if let Some(real_model) = model.strip_prefix("anthropic:") {
-        if keys.anthropic.trim().is_empty() {
-            return Err("يرجى إضافة مفتاح Anthropic API في الإعدادات".to_string());
-        }
-        let sys_msg: String = messages
-            .iter()
-            .filter(|m| m.role == "system")
-            .map(|m| m.content.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let non_sys: Vec<Value> = messages
-            .iter()
-            .filter(|m| m.role != "system")
-            .map(|m| json!({ "role": m.role, "content": m.content }))
-            .collect();
-        let resp = client
-            .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", keys.anthropic.trim())
-            .header("anthropic-version", "2023-06-01")
-            .json(&json!({
-                "model": real_model,
-                "max_tokens": 2048,
-                "system": sys_msg,
-                "messages": non_sys
-            }))
-            .timeout(Duration::from_secs(45))
-            .send()
-            .await
-            .map_err(|e| format!("Anthropic error: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Anthropic HTTP {}", resp.status()));
-        }
-        let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let text = raw
-            .pointer("/content/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        return Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }));
+    if model.starts_with("cactus:") {
+        let text = run_local_mirage_vision(model, None).await?;
+        return Ok(json!({
+            "choices": [{ "message": { "role": "assistant", "content": text } }]
+        }));
     }
     if model.starts_with("ollama:") {
         let real_model = model.split_once(':').map(|(_, r)| r).unwrap_or("");
@@ -775,6 +577,14 @@ pub async fn resolve_candidate_chain(
             }
         }
     }
+    if let Some(any_cact) = find_cact_file_on_pc("") {
+        if let Some(fname) = any_cact.file_name().and_then(|s| s.to_str()) {
+            let id = format!("cactus:{}", fname.to_ascii_lowercase());
+            if !chain.contains(&id) {
+                chain.push(id);
+            }
+        }
+    }
     chain
 }
 
@@ -794,22 +604,46 @@ pub async fn stream_chat_sse(
 ) {
     let norm = normalize_to_free_or_local_model(&model).into_owned();
 
+    let init_status = if norm.starts_with("cactus:") {
+        "🖼️ جاري تحليل الصورة عبر Mirage Vision..."
+    } else if norm.starts_with("gguf:") || norm.is_empty() {
+        "⏳ جاري تجهيز الموديل المحلي..."
+    } else {
+        "🖥️ جاري الاتصال بالسيرفر المحلي..."
+    };
+    let _ = tx
+        .send(format!("data: {}\n\n", json!({ "status": init_status })))
+        .await;
+
+    let mut already_streamed = false;
     let result = if norm.is_empty() {
         let chain = resolve_candidate_chain(&local_client, "", &ollama_url, &keys).await;
         if let Some(first) = chain.first() {
-            if first.starts_with("gguf:") {
-                run_local_gguf_chat(&base_dir, first, &messages, image_data_url.as_deref())
+            if first.starts_with("cactus:") {
+                run_local_mirage_vision(first, image_data_url.as_deref())
+                    .await
+                    .map(|text| json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }))
+            } else if first.starts_with("gguf:") {
+                already_streamed = true;
+                run_local_gguf_chat_stream(&base_dir, first, &messages, image_data_url.as_deref(), Some(&tx))
                     .await
                     .map(|text| json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }))
             } else {
                 complete_single_provider(&client, &local_client, &breakers, &base_dir, first, &messages, &ollama_url, &keys, None).await
             }
         } else {
-            Err("لا توجد موديلات ذكاء اصطناعي مكتشفة على الجهاز. افتح الإعدادات ← النماذج لتنزيل Ollama أو إضافة موديل محلي.".to_string())
+            Err("لا توجد موديلات محلية مكتشفة على الجهاز. ضع ملف .gguf أو .cact في مجلد models/ أو شغّل Ollama.".to_string())
         }
+    } else if norm.starts_with("cactus:") {
+        run_local_mirage_vision(&norm, image_data_url.as_deref())
+            .await
+            .map(|text| json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }))
     } else if norm.starts_with("gguf:") {
-        match run_local_gguf_chat(&base_dir, &norm, &messages, image_data_url.as_deref()).await {
-            Ok(text) => Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })),
+        match run_local_gguf_chat_stream(&base_dir, &norm, &messages, image_data_url.as_deref(), Some(&tx)).await {
+            Ok(text) => {
+                already_streamed = true;
+                Ok(json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }))
+            }
             Err(gguf_err) => {
                 let chain = resolve_candidate_chain(&local_client, &norm, &ollama_url, &keys).await;
                 let mut fallback_res = Err(gguf_err);
@@ -852,13 +686,15 @@ pub async fn stream_chat_sse(
 
     match result {
         Ok(data) => {
-            let text = data
-                .pointer("/choices/0/message/content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let _ = tx
-                .send(format!("data: {}\n\n", json!({ "content": text })))
-                .await;
+            if !already_streamed {
+                let text = data
+                    .pointer("/choices/0/message/content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let _ = tx
+                    .send(format!("data: {}\n\n", json!({ "content": text })))
+                    .await;
+            }
         }
         Err(err) => {
             let _ = tx

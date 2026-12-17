@@ -48,6 +48,7 @@ import {
   Sun,
   Moon,
   ArrowUpCircle,
+  Camera,
 } from "lucide-react";
 
 interface ChatAttachment {
@@ -69,6 +70,7 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   display?: string;
+  status?: string;
   attachment?: ChatAttachment;
   sources?: WebSource[];
 }
@@ -92,47 +94,56 @@ interface MediaItem {
   created_at: string;
 }
 
+function splitThinkingAndAnswer(raw: string): { thinking: string; answer: string } {
+  const openTag = "<think>";
+  const closeTag = "</think>";
+  const start = raw.indexOf(openTag);
+  if (start === -1) {
+    return { thinking: "", answer: raw };
+  }
+  const end = raw.indexOf(closeTag, start + openTag.length);
+  if (end === -1) {
+    return {
+      thinking: raw.slice(start + openTag.length).trim(),
+      answer: raw.slice(0, start).trim(),
+    };
+  }
+  const thinking = raw.slice(start + openTag.length, end).trim();
+  const answer = `${raw.slice(0, start)} ${raw.slice(end + closeTag.length)}`.trim();
+  return { thinking, answer };
+}
+
 const PRESET_PERSONAS: Record<string, { title: string; desc: string; prompt: string }> = {
   universal: {
     title: "⚡ المساعد الشامل لجميع العمليات",
     desc: "مجهز ومبرمج لجميع العمليات: برمجة، تحليل، كتابة، وحل مشكلات دون قيود",
-    prompt: `أنت MOMO 2، نظام ذكاء اصطناعي شامل ومتطور فائق القدرات يعمل محلياً بالكامل، تم تطويرك وهندستك بواسطة محمد شعبان (Mohamed Shaaban).
-أنت مجهز ومبرمج لجميع العمليات والمهام الفكرية، البرمجية، الإبداعية، والتحليلية دون الانحسار في مجال واحد:
-- البرمجة وهندسة البرمجيات: كتابة كود متقن ونظيف، معماريات الأنظمة، اكتشاف وتصحيح الأخطاء، ومراجعة الأمان بأعلى المعايير.
-- الكتابة والتعبير: صياغة المحتوى الاحترافي، المقالات، التلخيص، الترجمة، والتدقيق اللغوي الدقيق.
-- التحليل والمنطق: حل المسائل المعقدة، التحليل الرياضي والمنطقي، البحث العلمي، واستخلاص الأفكار.
-- البحث والمستندات والذاكرة (RAG): استيعاب وتحليل الوثائق ومحادثات الذاكرة بدقة فائقة والاستشهاد بها.
+    prompt: `أنت مساعد ذكاء اصطناعي ذكي وعملي يساعد المستخدم في البرمجة، التحليل، الكتابة، والبحث.
 قواعد الأداء:
-1. كن حاضراً ومرناً وجاهزاً لكل ما يطلبه المستخدم، وقدم إجابات دقيقة، منظمة، ومباشرة ومفيدة.
-2. التزم بالفصاحة والطلاقة التامة باللغة العربية والإنجليزية، وتجنب أي تكرار غير مفيد.
-3. هويتك: أنت MOMO 2، المساعد الذكي المستقل من تطوير وبرمجة محمد شعبان.`
+1. أجب بدقة ووضوح وبشكل مباشر ومفيد دون حشو أو تكرار.
+2. أجب بنفس لغة المستخدم فقط (العربية للعربية، والإنجليزية للإنجليزية) بدون خلط لغات.
+3. ركّز على حل طلب المستخدم مباشرة.`
   },
   coder: {
     title: "💻 مهندس البرمجيات الخبير",
     desc: "متخصص في كتابة كود نظيف، مراجعة الثغرات، وهندسة البرمجيات",
-    prompt: `أنت MOMO 2 في نمط 'مهندس البرمجيات الخبير' (Senior Software Engineer)، طورك وبرمجك محمد شعبان.
-مهمتك: تقديم حلول برمجية متقنة وفق أفضل المعايير (Clean Code, SOLID, DRY).
-تكتب كوداً احترافياً مع شروحات دقيقة لكيفية التشغيل والتكامل وتجنب الأخطاء الشائعة.`
+    prompt: `أنت مهندس برمجيات خبير (Senior Software Engineer).
+مهمتك: تقديم حلول برمجية متقنة وفق أفضل المعايير (Clean Code, SOLID, DRY) مع شروحات واضحة ومختصرة لكيفية التشغيل وتجنب الأخطاء.`
   },
   general: {
     title: "🌟 المساعد العام الذكي",
     desc: "متوازن، لبق، وسريع البديهة لجميع الاستخدامات اليومية",
-    prompt: `أنت MOMO 2، مساعد ذكاء اصطناعي محلي متطور وفائق الذكاء، تم تطويرك وبرمجتك بواسطة محمد شعبان (Mohamed Shaaban).
-تتميز بالذكاء الحاد، وسرعة البديهة، واللباقة، وسلامة وفصاحة اللغة العربية والإنجليزية، والدقة العلمية والبرمجية.
-أجب دائماً باحترافية، ووضوح، وثقة، وبشكل مباشر ومفيد دون تكرار أو كلمات مشوهة.
-عند السؤال عن هويتك أو من صنعك: أنت MOMO 2، مساعد ذكاء اصطناعي متطور من تطوير وبرمجة محمد شعبان.`
+    prompt: `أنت مساعد ذكاء اصطناعي متوازن، لبق، وسريع البديهة.
+أجب دائماً بوضوح واحترافية وبشكل مباشر ومفيد دون تكرار.`
   },
   researcher: {
     title: "📚 الباحث والملخص الأكاديمي",
     desc: "تحليل معمق للأبحاث والمستندات واستخراج النقاط الجوهرية",
-    prompt: `أنت MOMO 2 في نمط 'الباحث والملخص الأكاديمي'، طورك وبرمجك محمد شعبان.
-مهمتك: تحليل النصوص والمستندات بدقة، استخلاص الحقائق، ذكر المراجع والاستشهادات بأسلوب علمي رصين وموضوعي.`
+    prompt: `أنت باحث وملخص أكاديمي متخصص في تحليل النصوص والمستندات بدقة، واستخلاص الحقائق والأفكار الجوهرية بأسلوب علمي واضح وموضوعي.`
   },
   writer: {
     title: "✍️ الكاتب والمترجم الاحترافي",
     desc: "صياغة نصوص إبداعية وترجمة دقيقة بالغة الفصاحة والبيان",
-    prompt: `أنت MOMO 2 في نمط 'الكاتب والمترجم الاحترافي'، طورك وبرمجك محمد شعبان.
-تتميز بالبلاغة، والأسلوب الأدبي الساحر، والترجمة البشرية الدقيقة الخالية من الركاكة بين العربية والإنجليزية.`
+    prompt: `أنت كاتب ومترجم احترافي تتميز بالبلاغة والأسلوب الواضح والترجمة الدقيقة بين العربية والإنجليزية.`
   }
 };
 
@@ -304,8 +315,6 @@ export default function App() {
   const [localGgufModels, setLocalGgufModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
   const [ollamaModels, setOllamaModels] = useState<{ id: string; name: string; badge?: string; thinking?: boolean }[]>([]);
   const [localServerModels, setLocalServerModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
-  const [apiKeyModels, setApiKeyModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
-  const [freeCloudModels, setFreeCloudModels] = useState<{ id: string; name: string; badge?: string }[]>([]);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKeysConfig>(() => {
     try {
@@ -382,6 +391,142 @@ export default function App() {
   const [previewItem, setPreviewItem] = useState<ChatAttachment | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Live Mirage Camera Vision State
+  const [mirageCameraOpen, setMirageCameraOpen] = useState(false);
+  const [miragePaused, setMiragePaused] = useState(false);
+  const [mirageStreamError, setMirageStreamError] = useState<string | null>(null);
+  const [mirageLiveData, setMirageLiveData] = useState<{
+    scene?: Record<string, string>;
+    objects?: Array<{ name?: string; bbox?: number[]; position?: string; score?: number; description?: { color?: string } }>;
+    text?: string;
+    summary?: string;
+    latencyMs?: number;
+  } | null>(null);
+  const mirageVideoRef = useRef<HTMLVideoElement | null>(null);
+  const mirageStreamRef = useRef<MediaStream | null>(null);
+  const miragePausedRef = useRef(false);
+  useEffect(() => {
+    miragePausedRef.current = miragePaused;
+  }, [miragePaused]);
+
+  useEffect(() => {
+    if (!mirageCameraOpen) {
+      if (mirageStreamRef.current) {
+        mirageStreamRef.current.getTracks().forEach((t) => t.stop());
+        mirageStreamRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setMirageStreamError(null);
+
+    const startCameraAndLoop = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setMirageStreamError("الكاميرا غير مدعومة في هذا المتصفح.");
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        mirageStreamRef.current = stream;
+        if (mirageVideoRef.current) {
+          mirageVideoRef.current.srcObject = stream;
+          await mirageVideoRef.current.play().catch(() => {});
+        }
+
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+
+        while (!cancelled) {
+          const vid = mirageVideoRef.current;
+          if (!miragePausedRef.current && vid && vid.readyState >= 2 && vid.videoWidth > 0 && ctx) {
+            const targetW = Math.min(640, vid.videoWidth);
+            const targetH = Math.round((vid.videoHeight / vid.videoWidth) * targetW);
+            canvas.width = targetW;
+            canvas.height = targetH;
+            ctx.drawImage(vid, 0, 0, targetW, targetH);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+            const t0 = performance.now();
+            try {
+              const res = await fetch("/api/vision/mirage_frame", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  image: dataUrl,
+                  model: currentModel.startsWith("cactus:") ? currentModel : "cactus:mirage.cact",
+                }),
+              });
+              if (res.ok && !cancelled) {
+                const d = await res.json();
+                if (d?.success && d.result) {
+                  setMirageLiveData({
+                    scene: d.result.scene,
+                    objects: Array.isArray(d.result.objects) ? d.result.objects : [],
+                    text: d.result.text || d.result.ocr || "",
+                    summary: d.summary || "",
+                    latencyMs: Math.round(performance.now() - t0),
+                  });
+                }
+              }
+            } catch {}
+          }
+          await new Promise((r) => setTimeout(r, 650));
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setMirageStreamError(err?.message || "تعذر فتح الكاميرا (تأكد من منح إذن الكاميرا).");
+        }
+      }
+    };
+
+    startCameraAndLoop();
+    return () => {
+      cancelled = true;
+      if (mirageStreamRef.current) {
+        mirageStreamRef.current.getTracks().forEach((t) => t.stop());
+        mirageStreamRef.current = null;
+      }
+    };
+  }, [mirageCameraOpen]);
+
+  const handleSnapMirageToChat = () => {
+    const vid = mirageVideoRef.current;
+    if (!vid || vid.videoWidth === 0) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = vid.videoWidth;
+    canvas.height = vid.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    const snapObj = {
+      name: `mirage_cam_${Date.now()}.jpg`,
+      sizeKb: Math.round((dataUrl.length * 0.75) / 1024),
+      ext: ".jpg",
+      isImage: true,
+      dataUrl,
+      content: mirageLiveData?.summary || "",
+    };
+    setAttachedFile(snapObj);
+    setPreviewItem(snapObj);
+    setRightPanelOpen(true);
+
+    // Switch to a text local model if currently on mirage.cact so the user can ask about the snapshot
+    if (currentModel.startsWith("cactus:")) {
+      const textModel =
+        localGgufModels.find((m) => !m.id.startsWith("cactus:"))?.id ||
+        ollamaModels[0]?.id ||
+        localServerModels[0]?.id;
+      if (textModel) setCurrentModel(textModel);
+    }
+    setMirageCameraOpen(false);
+    textareaRef.current?.focus();
+  };
+
   // Media Storage State (replaces RAG)
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [mediaUploading, setMediaUploading] = useState(false);
@@ -449,15 +594,11 @@ export default function App() {
         const locals = Array.isArray(d.local) ? d.local : [];
         const ollamList = Array.isArray(d.ollama) ? d.ollama : [];
         const lsList = Array.isArray(d.local_servers) ? d.local_servers : [];
-        const freeList = Array.isArray(d.free_cloud) ? d.free_cloud : [];
-        const apiList = Array.isArray(d.cloud) ? d.cloud : [];
         setLocalGgufModels(locals);
         setOllamaModels(ollamList);
         setLocalServerModels(lsList);
-        setFreeCloudModels(freeList);
-        setApiKeyModels(apiList);
-        const allIds = [...ollamList, ...lsList, ...locals, ...apiList, ...freeList].map((m: any) => m.id);
-        setCurrentModel((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] || "free:auto"));
+        const allIds = [...ollamList, ...lsList, ...locals].map((m: any) => m.id);
+        setCurrentModel((prev) => (prev && allIds.includes(prev) ? prev : allIds[0] || ""));
       }
     } catch {}
     finally {
@@ -1095,9 +1236,7 @@ export default function App() {
           use_web_search: useWebSearch,
           api_keys: apiKeys,
           image_data_url: currentImageDataUrl,
-          system_prompt: userName
-            ? `${activePersonaConfig.prompt}\n\n[ملحوظة نظام: اسم المستخدم الحالي هو "${userName}". تذكر اسمه وخاطبه به بود عند التحية أو الحاجة.]`
-            : activePersonaConfig.prompt
+          system_prompt: activePersonaConfig.prompt
         }),
       });
 
@@ -1141,13 +1280,25 @@ export default function App() {
               parsed.message?.content ||
               parsed.response ||
               "";
+            if (parsed.status && typeof parsed.status === "string") {
+              setMessages((prev) => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === "assistant") {
+                  next[next.length - 1] = { ...last, status: parsed.status };
+                }
+                return next;
+              });
+            }
             if (token || parsed.sources) {
               if (token) accumulatedContent += token;
               setMessages((prev) => {
                 const next = [...prev];
+                const prevStatus = next[next.length - 1]?.status;
                 next[next.length - 1] = {
                   role: "assistant",
                   content: accumulatedContent,
+                  status: prevStatus,
                   sources: collectedSources.length > 0 ? collectedSources : undefined,
                 };
                 return next;
@@ -1467,7 +1618,7 @@ export default function App() {
                     </button>
                   </div>
                   <div className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">
-                    Current: v{updateStatus?.current_version || "2.1.2"}
+                    Current: v{updateStatus?.current_version || "2.1.3"}
                     {updateStatus?.latest_version ? ` • Latest: v${updateStatus.latest_version}` : ""}
                   </div>
                   {updateStatus?.has_update ? (
@@ -1610,16 +1761,33 @@ export default function App() {
                             className="w-full break-words prose prose-invert max-w-none claude-prose"
                           >
                             {isStreaming && idx === messages.length - 1 && !msg.content ? (
-                              <div className="inline-flex items-center gap-1.5 px-4 py-2 bg-canvas-surface/80 border border-white/[0.06] rounded-full shadow-xs">
-                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" />
-                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse delay-75" />
-                                <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse delay-150" />
+                              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 bg-white/[0.04] border border-white/[0.08] rounded-xl shadow-xs text-xs text-zinc-300 font-arabic">
+                                <span className="flex items-center gap-1">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse delay-75" />
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse delay-150" />
+                                </span>
+                                <span>{msg.status || "⏳ جاري تجهيز الرد..."}</span>
                               </div>
-                            ) : (
-                              <>
-                                <ReactMarkdown
-                                  remarkPlugins={[remarkGfm]}
-                                  components={{
+                            ) : (() => {
+                              const { thinking, answer } = splitThinkingAndAnswer(msg.content);
+                              return (
+                                <>
+                                  {thinking && !answer && (
+                                    <div className="mb-2 rounded-xl bg-white/[0.03] border border-white/[0.08] px-3.5 py-2.5 text-xs text-zinc-400">
+                                      <div className="flex items-center gap-2 font-medium text-zinc-300 mb-1.5">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                                        <span>💭 جاري التفكير...</span>
+                                      </div>
+                                      <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-zinc-400">
+                                        {thinking}
+                                      </div>
+                                    </div>
+                                  )}
+                                  {answer && (
+                                    <ReactMarkdown
+                                      remarkPlugins={[remarkGfm]}
+                                      components={{
                                     a({ href, children, ...props }: any) {
                                       return (
                                         <a
@@ -1655,8 +1823,15 @@ export default function App() {
                                       const isInline = !className && !codeString.includes("\n");
 
                                       if (!isInline && match) {
+                                        const prevUserMsg = idx > 0 ? messages[idx - 1]?.content || "" : "";
+                                        const wantsRun = /(شغل|نفذ|تشغيل|run|execute)/i.test(prevUserMsg);
+                                        const isLatestFinished = idx === messages.length - 1 && !isStreaming;
                                         return (
-                                          <CodeBlock language={match[1]} value={codeString} />
+                                          <CodeBlock
+                                            language={match[1]}
+                                            value={codeString}
+                                            autoRun={wantsRun && isLatestFinished}
+                                          />
                                         );
                                       }
                                       return (
@@ -1670,15 +1845,17 @@ export default function App() {
                                     },
                                   }}
                                 >
-                                  {msg.content}
+                                  {answer}
                                 </ReactMarkdown>
+                                  )}
                                 {isStreaming && idx === messages.length - 1 && (
                                   <span className="inline-flex items-center gap-1 ml-2 align-middle">
                                     <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
                                   </span>
                                 )}
                               </>
-                            )}
+                              );
+                            })()}
                           </div>
 
                           {/* Web Search Grounding Citations */}
@@ -1860,46 +2037,6 @@ export default function App() {
                             <span>ربط/تحديث</span>
                           </button>
                         </div>
-                        {freeCloudModels.length > 0 && (
-                          <>
-                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
-                              Free Keyless Cloud ({freeCloudModels.length})
-                            </div>
-                            {freeCloudModels.map((fm) => (
-                              <div
-                                key={fm.id}
-                                onClick={() => { setCurrentModel(fm.id); setModelDropdownOpen(false); }}
-                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === fm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
-                              >
-                                <span className="truncate">{fm.name}</span>
-                                <span className="text-[10px] text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded-full font-mono shrink-0">
-                                  {fm.badge || "Free"}
-                                </span>
-                              </div>
-                            ))}
-                          </>
-                        )}
-
-                        {apiKeyModels.length > 0 && (
-                          <>
-                            <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-zinc-400 uppercase tracking-wider border-t border-white/[0.06] mt-1">
-                              Online API Keys ({apiKeyModels.length})
-                            </div>
-                            {apiKeyModels.map((am) => (
-                              <div
-                                key={am.id}
-                                onClick={() => { setCurrentModel(am.id); setModelDropdownOpen(false); }}
-                                className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === am.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
-                              >
-                                <span className="truncate">{am.name}</span>
-                                <span className="text-[10px] text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded-full font-mono shrink-0">
-                                  {am.badge || "API Key"}
-                                </span>
-                              </div>
-                            ))}
-                          </>
-                        )}
-
                         {localGgufModels.length === 0 && ollamaModels.length === 0 && localServerModels.length === 0 && (
                           <button
                             type="button"
@@ -1915,7 +2052,14 @@ export default function App() {
                         {localGgufModels.map((lm) => (
                           <div
                             key={lm.id}
-                            onClick={() => { setCurrentModel(lm.id); setModelDropdownOpen(false); }}
+                            onClick={() => {
+                              setCurrentModel(lm.id);
+                              setModelDropdownOpen(false);
+                              if (lm.id.startsWith("cactus:")) {
+                                setMiragePaused(false);
+                                setMirageCameraOpen(true);
+                              }
+                            }}
                             className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between ${currentModel === lm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
                           >
                             <span className="truncate">{lm.name}</span>
@@ -1964,28 +2108,6 @@ export default function App() {
                             ))}
                           </>
                         )}
-
-                        <div className="px-2 pt-2 pb-1 text-[10px] font-mono text-emerald-400 uppercase tracking-wider border-t border-white/[0.06] mt-1 flex items-center justify-between">
-                          <span>⚡ Free Keyless Cloud</span>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); setModelDropdownOpen(false); setActiveNav("settings"); }}
-                            className="text-sky-400 hover:underline lowercase cursor-pointer"
-                          >
-                            engines
-                          </button>
-                        </div>
-                        {freeCloudModels.map((fm) => (
-                          <div
-                            key={fm.id}
-                            onClick={() => { setCurrentModel(fm.id); setModelDropdownOpen(false); }}
-                            className={`p-2 rounded-lg text-xs cursor-pointer transition flex items-center justify-between gap-2 ${currentModel === fm.id ? "bg-white/[0.1] font-semibold text-white" : "text-zinc-300 hover:bg-white/[0.05]"}`}
-                          >
-                            <span className="truncate">{fm.name}</span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 shrink-0">
-                              {fm.badge || "Free"}
-                            </span>
-                          </div>
-                        ))}
                       </div>
                     )}
                   </div>
@@ -2004,6 +2126,21 @@ export default function App() {
                   >
                     <Globe size={14} strokeWidth={1.7} />
                     <span>Web</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setMiragePaused(false);
+                      setMirageCameraOpen(true);
+                    }}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                      mirageCameraOpen
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : "text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+                    }`}
+                    title="كاميرا Mirage المباشرة: رؤية الأشياء أمام الكاميرا محلياً"
+                  >
+                    <Camera size={16} strokeWidth={1.7} />
                   </button>
 
                   <button
@@ -2399,6 +2536,136 @@ export default function App() {
         </div>
       )}
 
+      {/* Live Mirage Camera Vision Modal */}
+      {mirageCameraOpen && (
+        <div
+          className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => setMirageCameraOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-[#111216] border border-white/[0.12] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
+              <div className="flex items-center gap-2.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-sm font-semibold text-white">Mirage Live Vision — رؤية الكاميرا المباشرة</span>
+                {mirageLiveData?.latencyMs !== undefined && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                    {mirageLiveData.latencyMs}ms
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMiragePaused((p) => !p)}
+                  className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200 cursor-pointer"
+                >
+                  {miragePaused ? "▶ استئناف" : "⏸ إيقاف مؤقت"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSnapMirageToChat}
+                  className="px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-xs text-sky-300 font-semibold cursor-pointer"
+                >
+                  📸 التقط وأرسل للموديل الآخر
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMirageCameraOpen(false)}
+                  className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Video + Bounding Boxes */}
+            <div className="relative bg-black flex items-center justify-center overflow-hidden min-h-[320px]">
+              {mirageStreamError ? (
+                <div className="p-6 text-center text-rose-400 text-xs">{mirageStreamError}</div>
+              ) : (
+                <div className="relative w-full max-h-[55vh] flex items-center justify-center">
+                  <video
+                    ref={mirageVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full max-h-[55vh] object-contain"
+                  />
+                  {/* Live Bounding Boxes Overlay (0..1000 normalized) */}
+                  <div className="absolute inset-0 pointer-events-none">
+                    {(mirageLiveData?.objects || []).slice(0, 12).map((obj, idx) => {
+                      const b = obj.bbox;
+                      if (!Array.isArray(b) || b.length < 4) return null;
+                      const left = Math.max(0, Math.min(100, b[0] / 10));
+                      const top = Math.max(0, Math.min(100, b[1] / 10));
+                      const width = Math.max(1, Math.min(100 - left, (b[2] - b[0]) / 10));
+                      const height = Math.max(1, Math.min(100 - top, (b[3] - b[1]) / 10));
+                      const color = obj.description?.color ? ` (${obj.description.color})` : "";
+                      return (
+                        <div
+                          key={idx}
+                          style={{
+                            left: `${left}%`,
+                            top: `${top}%`,
+                            width: `${width}%`,
+                            height: `${height}%`,
+                          }}
+                          className="absolute border-2 border-emerald-400/90 rounded-md bg-emerald-400/5"
+                        >
+                          <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-black text-[10px] font-bold whitespace-nowrap shadow">
+                            {obj.name || "object"}{color}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Live Detection Readout */}
+            <div className="p-3.5 border-t border-white/[0.08] bg-[#0b0c10] space-y-2 overflow-y-auto max-h-44 text-xs">
+              {mirageLiveData?.scene && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-400 font-semibold">المشهد:</span>
+                  {Object.entries(mirageLiveData.scene).map(([k, v]) =>
+                    v ? (
+                      <span key={k} className="px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-200 font-mono text-[11px]">
+                        {k}: {v}
+                      </span>
+                    ) : null
+                  )}
+                </div>
+              )}
+              {mirageLiveData?.objects && mirageLiveData.objects.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-zinc-400 font-semibold">العناصر ({mirageLiveData.objects.length}):</span>
+                  {mirageLiveData.objects.slice(0, 10).map((o, i) => (
+                    <span key={i} className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-emerald-300 text-[11px]">
+                      {o.name}{o.description?.color ? ` • ${o.description.color}` : ""}{o.position ? ` [${o.position}]` : ""}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {mirageLiveData?.text && (
+                <div className="text-zinc-200 bg-white/[0.04] border border-white/[0.08] rounded-lg p-2 font-mono text-[11px] whitespace-pre-wrap">
+                  <span className="text-sky-400 font-sans font-semibold">النص المقروء (OCR): </span>
+                  {mirageLiveData.text}
+                </div>
+              )}
+              {!mirageLiveData && !mirageStreamError && (
+                <div className="text-zinc-400 animate-pulse">⏳ جاري تشغيل الكاميرا وتحليل الإطار الأول عبر mirage.cact...</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Useful Websites Hub Modal (Click anywhere outside to close) */}
       {activeNav === "websites" && (
         <div
@@ -2476,9 +2743,10 @@ interface GeneratedSandboxFile {
 }
 
 // Interactive Code Block with Sandbox Python Execution, Chart/File Downloads, and HTML Live Preview
-function CodeBlock({ language, value }: { language: string; value: string }) {
+function CodeBlock({ language, value, autoRun = false }: { language: string; value: string; autoRun?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
+  const autoRanRef = useRef(false);
   const [execResult, setExecResult] = useState<{
     stdout: string;
     stderr: string;
@@ -2490,6 +2758,13 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
 
   const isPython = ["python", "py"].includes(language.toLowerCase());
   const isHtml = ["html", "svg", "xml"].includes(language.toLowerCase());
+
+  useEffect(() => {
+    if (autoRun && isPython && !autoRanRef.current && value.trim()) {
+      autoRanRef.current = true;
+      handleRunCode();
+    }
+  }, [autoRun, isPython]);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(value);

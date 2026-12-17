@@ -1,6 +1,7 @@
 use crate::ai_client::{
-    complete_single_provider, normalize_to_free_or_local_model, stream_chat_sse, ChatMessage,
-    CircuitBreakerMap, ProviderKeys,
+    complete_single_provider, describe_mirage_raw_json, format_mirage_summary,
+    normalize_to_free_or_local_model, stream_chat_sse, ChatMessage, CircuitBreakerMap,
+    ProviderKeys,
 };
 use crate::error::{MomoError, RespBody};
 use crate::extensions::{
@@ -1576,30 +1577,11 @@ async fn dispatch_request(
             let report = discover_offline_and_free_models()
                 .await
                 .map_err(MomoError::Internal)?;
-            let keys = state.provider_keys();
-            let mut api_models = Vec::new();
-            if !keys.openai.is_empty() {
-                api_models.push(json!({ "id": "openai:gpt-4o-mini", "name": "OpenAI GPT-4o Mini", "badge": "API Key" }));
-                api_models.push(json!({ "id": "openai:gpt-4o", "name": "OpenAI GPT-4o", "badge": "API Key" }));
-            }
-            if !keys.gemini.is_empty() {
-                api_models.push(json!({ "id": "gemini:gemini-2.5-flash", "name": "Gemini 2.5 Flash", "badge": "API Key" }));
-                api_models.push(json!({ "id": "gemini:gemini-2.5-pro", "name": "Gemini 2.5 Pro", "badge": "API Key" }));
-            }
-            if !keys.groq.is_empty() {
-                api_models.push(json!({ "id": "groq:llama-3.3-70b-versatile", "name": "Groq Llama 3.3 70B", "badge": "API Key" }));
-            }
-            if !keys.openrouter.is_empty() {
-                api_models.push(json!({ "id": "openrouter:openrouter/auto", "name": "OpenRouter Auto", "badge": "API Key" }));
-            }
-            if !keys.anthropic.is_empty() {
-                api_models.push(json!({ "id": "anthropic:claude-3-5-sonnet-latest", "name": "Claude 3.5 Sonnet", "badge": "API Key" }));
-            }
             Ok(json_resp(
                 StatusCode::OK,
                 json!({
-                    "cloud": api_models,
-                    "free_cloud": report.free_cloud,
+                    "cloud": [],
+                    "free_cloud": [],
                     "local": report.local_gguf,
                     "ollama": report.ollama,
                     "local_servers": report.lm_studio,
@@ -1679,13 +1661,73 @@ async fn dispatch_request(
             ))
         }
 
+        (Method::POST, "/api/vision/mirage_frame") => {
+            let body = read_json_body(req).await?;
+            let img = body
+                .get("image")
+                .or_else(|| body.get("image_data_url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let model = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("cactus:mirage.cact")
+                .to_string();
+            if img.is_empty() {
+                return Err(MomoError::BadRequest("Missing image frame".to_string()));
+            }
+            let raw = describe_mirage_raw_json(&model, &img)
+                .await
+                .map_err(MomoError::Internal)?;
+            let summary = format_mirage_summary(&raw);
+            Ok(json_resp(
+                StatusCode::OK,
+                json!({
+                    "success": true,
+                    "result": raw,
+                    "summary": summary
+                }),
+            ))
+        }
+
         (Method::POST, "/api/vision/ocr") => {
+            let ct = req
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body_bytes = req
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| MomoError::BadRequest(e.to_string()))?
+                .to_bytes();
+            if ct.contains("multipart/form-data") {
+                if let Some((fname, _, bytes)) = parse_first_multipart_file(&ct, &body_bytes) {
+                    let tmp_img = std::env::temp_dir().join(format!("momo2_ocr_{}_{}", now_ms(), fname.replace(['/', '\\', ' '], "_")));
+                    if std::fs::write(&tmp_img, &bytes).is_ok() {
+                        let tmp_str = tmp_img.to_string_lossy().to_string();
+                        let res = describe_mirage_raw_json("cactus:mirage.cact", &tmp_str).await;
+                        let _ = std::fs::remove_file(&tmp_img);
+                        if let Ok(raw) = res {
+                            let summary = format_mirage_summary(&raw);
+                            return Ok(json_resp(
+                                StatusCode::OK,
+                                json!({ "success": true, "text": summary, "result": raw }),
+                            ));
+                        }
+                    }
+                }
+            }
             Ok(json_resp(StatusCode::OK, json!({ "success": true, "text": "" })))
         }
 
         (Method::POST, "/api/chat") => {
             let body = read_json_body(req).await?;
-            let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("opencode:big-pickle");
+            let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
             let norm = normalize_to_free_or_local_model(model).into_owned();
             let messages: Vec<ChatMessage> = body
                 .get("messages")
@@ -1731,7 +1773,7 @@ async fn dispatch_request(
 
         (Method::POST, "/api/chat/stream") => {
             let body = read_json_body(req).await?;
-            let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("opencode:big-pickle").to_string();
+            let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let mut messages: Vec<ChatMessage> = body
                 .get("messages")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())

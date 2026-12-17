@@ -82,7 +82,7 @@ type SettingsTab = "general" | "models" | "apikeys" | "mcp" | "appearance" | "sh
 const TAB_ITEMS: { id: SettingsTab; label: string; labelAr: string }[] = [
   { id: "general", label: "General", labelAr: "عام" },
   { id: "models", label: "Models", labelAr: "النماذج" },
-  { id: "apikeys", label: "Local & Free Engines", labelAr: "المحرك المجاني والمحلي" },
+  { id: "apikeys", label: "Local Engines", labelAr: "المحرك المحلي" },
   { id: "mcp", label: "MCP Connectors", labelAr: "الموصلات" },
   { id: "appearance", label: "Appearance", labelAr: "المظهر" },
   { id: "shortcuts", label: "Shortcuts", labelAr: "الاختصارات" },
@@ -788,47 +788,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Free Keyless Cloud Models (No API Key Required) */}
-                <div>
-                  <div className="flex items-center justify-between mb-2.5">
-                    <h3 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">
-                      Free Keyless Cloud (Zero API Keys)
-                    </h3>
-                    <button
-                      onClick={() => setActiveTab("apikeys")}
-                      className="text-xs text-sky-400 hover:text-sky-300 cursor-pointer font-arabic"
-                    >
-                      المحرك المجاني والمحلي ←
-                    </button>
-                  </div>
-                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] divide-y divide-white/[0.05]">
-                    {freeCloudModels.map((cm) => (
-                      <div key={cm.id} className="p-3.5 flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <Cloud size={17} className="text-emerald-400 shrink-0" />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-zinc-100">{cm.name}</span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/20">
-                              {cm.badge || "Free • No Key"}
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => onSelectModel(cm.id)}
-                          className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${
-                            currentModel === cm.id ? "bg-[#3b82f6] text-white" : "bg-white/[0.06] text-zinc-300 hover:bg-white/[0.1]"
-                          }`}
-                        >
-                          {currentModel === cm.id ? "Active" : "Route Here"}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
               </div>
             )}
 
-            {/* TAB: LOCAL & FREE ENGINES */}
+            {/* TAB: LOCAL ENGINES */}
             {activeTab === "apikeys" && (
               <div className="space-y-5">
                 <div className="p-4 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/25 text-xs text-zinc-200 font-arabic leading-relaxed flex items-start justify-between gap-3">
@@ -899,74 +862,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : "bg-white/[0.05] border border-white/[0.08] text-zinc-400"
                   }`}>
                     {localServers.length > 0 ? `✓ ${localServers.length} Active` : "Auto-Detect (1234)"}
-                  </span>
-                </div>
-
-                {/* Online API Keys (OpenAI, Gemini, Groq, OpenRouter, Anthropic) */}
-                <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.025] p-4 space-y-3" dir="rtl">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-xs font-semibold text-neutral-900 dark:text-zinc-100 font-arabic">
-                        مفاتيح الموديلات الأونلاين (API Keys)
-                      </h4>
-                      <p className="text-[11px] text-neutral-500 dark:text-zinc-400 font-arabic">
-                        أضف أي مفتاح API ليتم تفعيل موديلاته تلقائياً في القائمة بجانب الموديلات المجانية.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangeApiKeys(apiKeys);
-                        setKeysSavedMsg("✓ تم حفظ المفاتيح وتحديث الموديلات");
-                        setTimeout(() => {
-                          setKeysSavedMsg(null);
-                          loadModelsNow();
-                          onModelsUpdated?.();
-                        }, 800);
-                      }}
-                      className="px-3.5 py-1.5 rounded-lg bg-neutral-900 text-white dark:bg-white dark:text-black text-xs font-semibold cursor-pointer font-arabic"
-                    >
-                      حفظ وتفعيل
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5" dir="ltr">
-                    {[
-                      { key: "openai" as const, label: "OpenAI API Key", placeholder: "sk-..." },
-                      { key: "gemini" as const, label: "Google Gemini API Key", placeholder: "AIza..." },
-                      { key: "groq" as const, label: "Groq API Key", placeholder: "gsk_..." },
-                      { key: "openrouter" as const, label: "OpenRouter API Key", placeholder: "sk-or-..." },
-                      { key: "anthropic" as const, label: "Anthropic API Key", placeholder: "sk-ant-..." },
-                    ].map((field) => (
-                      <div key={field.key} className="space-y-1">
-                        <label className="text-[11px] font-mono text-neutral-500 dark:text-zinc-400">{field.label}</label>
-                        <input
-                          type="password"
-                          value={apiKeys[field.key] || ""}
-                          onChange={(e) => onChangeApiKeys({ ...apiKeys, [field.key]: e.target.value })}
-                          placeholder={field.placeholder}
-                          className="w-full bg-black/[0.04] dark:bg-black/45 border border-black/[0.1] dark:border-white/[0.12] rounded-lg px-3 py-1.5 text-xs font-mono outline-none"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                  {keysSavedMsg && (
-                    <div className="text-[11.5px] text-emerald-500 font-arabic">{keysSavedMsg}</div>
-                  )}
-                </div>
-
-                {/* Free Keyless Cloud Status */}
-                <div className="rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.025] p-4 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5">
-                    <Cloud size={16} className="text-emerald-400" />
-                    <div>
-                      <div className="text-sm font-semibold text-neutral-900 dark:text-zinc-100">Free Keyless Cloud Auto-Router</div>
-                      <p className="text-[11px] text-neutral-500 dark:text-zinc-400 font-arabic">
-                        موديلات مجانية بدون API Key تعمل تلقائياً مع تبديل فوري عند تعطل أي مزود.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-400 text-[11px] font-mono shrink-0">
-                    Active • Auto-Failover
                   </span>
                 </div>
               </div>
@@ -1209,7 +1104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="text-xs font-semibold text-zinc-100 font-arabic">تحديثات البرنامج (Check for Updates)</div>
                       <div className="text-[11px] text-zinc-400 font-mono">
-                        Current: v{updateInfo?.current_version || "2.1.2"}
+                        Current: v{updateInfo?.current_version || "2.1.3"}
                         {updateInfo?.latest_version ? ` • Latest: v${updateInfo.latest_version}` : ""}
                       </div>
                     </div>

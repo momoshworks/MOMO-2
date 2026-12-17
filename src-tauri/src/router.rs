@@ -152,7 +152,12 @@ fn scan_local_gguf_models() -> Vec<DiscoveredModel> {
                 .and_then(|s| s.to_str())
                 .map(|s| s.eq_ignore_ascii_case("gguf"))
                 .unwrap_or(false);
-            if !is_gguf {
+            let is_cact = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("cact"))
+                .unwrap_or(false);
+            if !is_gguf && !is_cact {
                 continue;
             }
 
@@ -167,6 +172,32 @@ fn scan_local_gguf_models() -> Vec<DiscoveredModel> {
             }
 
             let size_bytes = entry.metadata().map(|m| m.len()).ok();
+            if is_cact {
+                let id = format!("cactus:{lower}");
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("mirage")
+                    .to_string();
+                let mb = size_bytes
+                    .map(|b| format!("{:.1}MB Cactus Vision", (b as f64) / (1024.0 * 1024.0)))
+                    .unwrap_or_else(|| "Cactus Vision".to_string());
+                if seen_ids.insert(id.clone()) {
+                    models.push(DiscoveredModel {
+                        id,
+                        name: format!("{stem} (Vision)"),
+                        provider: "cactus".to_string(),
+                        badge: mb,
+                        offline: true,
+                        requires_key: false,
+                        capability: "vision".to_string(),
+                        path: Some(path.to_string_lossy().to_string()),
+                        size_bytes,
+                        endpoint: None,
+                    });
+                }
+                continue;
+            }
             let (id, name, badge, capability) = classify_gguf_model(path, &lower, size_bytes, has_smolvlm_projector);
             if seen_ids.insert(id.clone()) {
                 models.push(DiscoveredModel {
@@ -240,6 +271,48 @@ pub fn find_gguf_file_on_pc(model_id: &str) -> Option<PathBuf> {
                 continue;
             }
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            if target.is_empty() || fname == target || stem == target || fname.contains(&target) {
+                return Some(p.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+pub fn find_cact_file_on_pc(model_id: &str) -> Option<PathBuf> {
+    let target = model_id
+        .trim()
+        .trim_start_matches("cactus:")
+        .to_ascii_lowercase();
+    for dir in candidate_models_dirs() {
+        for entry in WalkDir::new(&dir)
+            .max_depth(4)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            if !p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("cact"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             if target.is_empty() || fname == target || stem == target || fname.contains(&target) {
                 return Some(p.to_path_buf());
             }
@@ -347,128 +420,7 @@ async fn probe_lm_studio(client: &reqwest::Client) -> (bool, Vec<DiscoveredModel
 }
 
 fn verified_keyless_free_models() -> Vec<DiscoveredModel> {
-    vec![
-        DiscoveredModel {
-            id: "free:auto".to_string(),
-            name: "Auto Keyless (OpenCode CLI + مجاني تلقائي)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Auto Free • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("opencode-cli".to_string()),
-        },
-        DiscoveredModel {
-            id: "opencode:opencode/mimo-v2.6-flash-free".to_string(),
-            name: "MiMo v2.6 Flash (OpenCode CLI)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "OpenCode • Free".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("opencode-cli".to_string()),
-        },
-        DiscoveredModel {
-            id: "opencode:opencode/deepseek-v4.1-flash-free".to_string(),
-            name: "DeepSeek v4.1 Flash (OpenCode CLI)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "OpenCode • Free".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("opencode-cli".to_string()),
-        },
-        DiscoveredModel {
-            id: "opencode:opencode/big-pickle".to_string(),
-            name: "Big Pickle (OpenCode CLI)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "OpenCode • Free".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("opencode-cli".to_string()),
-        },
-        DiscoveredModel {
-            id: "opencode:opencode/nemotron-3.5-lightning-free".to_string(),
-            name: "Nemotron 3.5 Lightning (OpenCode CLI)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "OpenCode • Free".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("opencode-cli".to_string()),
-        },
-        DiscoveredModel {
-            id: "free:openai".to_string(),
-            name: "GPT-4o Mini (Free Keyless)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Free • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
-        },
-        DiscoveredModel {
-            id: "free:qwen-coder".to_string(),
-            name: "Qwen 2.5 Coder 32B (Free Keyless)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Code • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
-        },
-        DiscoveredModel {
-            id: "free:deepseek".to_string(),
-            name: "DeepSeek R1 / V3 (Free Keyless)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Reasoning • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
-        },
-        DiscoveredModel {
-            id: "free:mistral".to_string(),
-            name: "Mistral Small (Free Keyless)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Fast • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
-        },
-        DiscoveredModel {
-            id: "free:llama".to_string(),
-            name: "Llama 3.3 70B (Free Keyless)".to_string(),
-            provider: "free_cloud".to_string(),
-            badge: "Free • No Key".to_string(),
-            offline: false,
-            requires_key: false,
-            capability: "chat".to_string(),
-            path: None,
-            size_bytes: None,
-            endpoint: Some("https://text.pollinations.ai/openai".to_string()),
-        },
-    ]
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -478,7 +430,6 @@ mod tests {
     #[test]
     fn test_only_offline_models_present() {
         let free = verified_keyless_free_models();
-        assert!(!free.is_empty(), "Expected free keyless models");
-        assert!(free.iter().all(|m| !m.requires_key), "Free models must not require keys");
+        assert!(free.is_empty(), "Online models must be disabled/removed");
     }
 }

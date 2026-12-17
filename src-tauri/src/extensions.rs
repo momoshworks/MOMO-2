@@ -107,6 +107,7 @@ pub async fn web_search_live(
 
 /// Runs isolated code snippet execution for Python / JavaScript / PowerShell.
 pub fn run_code_sandbox(code: &str, language: &str) -> Value {
+    let started = std::time::Instant::now();
     let lang = language.trim().to_ascii_lowercase();
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,29 +115,41 @@ pub fn run_code_sandbox(code: &str, language: &str) -> Value {
         .unwrap_or(0);
     let sandbox_dir = std::env::temp_dir().join(format!("momo2_sandbox_{ts}"));
     if let Err(e) = std::fs::create_dir_all(&sandbox_dir) {
-        return json!({ "success": false, "stdout": "", "stderr": e.to_string(), "exit_code": -1, "generated_files": [] });
+        return json!({ "success": false, "stdout": "", "stderr": e.to_string(), "exit_code": -1, "duration_ms": 0, "generated_files": [] });
     }
 
     let (exe, args, filename) = match lang.as_str() {
         "js" | "javascript" | "node" => ("node", vec![], "script.js"),
         "ps1" | "powershell" => ("powershell", vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"], "script.ps1"),
-        _ => ("python", vec![], "script.py"),
+        _ => ("python", vec!["-u"], "script.py"),
     };
 
     let script_path = sandbox_dir.join(filename);
     if let Err(e) = std::fs::write(&script_path, code) {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
-        return json!({ "success": false, "stdout": "", "stderr": e.to_string(), "exit_code": -1, "generated_files": [] });
+        return json!({ "success": false, "stdout": "", "stderr": e.to_string(), "exit_code": -1, "duration_ms": 0, "generated_files": [] });
     }
 
     let mut cmd = hidden_std_cmd(exe);
-    for a in args {
+    for a in &args {
         cmd.arg(a);
     }
-    cmd.arg(&script_path).current_dir(&sandbox_dir);
+    cmd.arg(&script_path)
+        .current_dir(&sandbox_dir)
+        .env("PYTHONIOENCODING", "utf-8");
 
-    let out = cmd.output();
+    let mut out = cmd.output();
+    if out.is_err() && exe == "python" {
+        let mut fallback = hidden_std_cmd("py");
+        fallback
+            .args(["-3", "-u"])
+            .arg(&script_path)
+            .current_dir(&sandbox_dir)
+            .env("PYTHONIOENCODING", "utf-8");
+        out = fallback.output();
+    }
     let _ = std::fs::remove_dir_all(&sandbox_dir);
+    let duration_ms = started.elapsed().as_millis() as u64;
 
     match out {
         Ok(o) => json!({
@@ -144,6 +157,7 @@ pub fn run_code_sandbox(code: &str, language: &str) -> Value {
             "stdout": String::from_utf8_lossy(&o.stdout).to_string(),
             "stderr": String::from_utf8_lossy(&o.stderr).to_string(),
             "exit_code": o.status.code().unwrap_or(-1),
+            "duration_ms": duration_ms,
             "generated_files": []
         }),
         Err(e) => json!({
@@ -151,6 +165,7 @@ pub fn run_code_sandbox(code: &str, language: &str) -> Value {
             "stdout": "",
             "stderr": format!("Failed to execute {exe}: {e}"),
             "exit_code": -1,
+            "duration_ms": duration_ms,
             "generated_files": []
         }),
     }

